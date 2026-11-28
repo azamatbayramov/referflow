@@ -14,12 +14,13 @@ import (
 )
 
 var (
-	ErrRevoked        = errors.New("coupon revoked")
-	ErrExpired        = errors.New("coupon expired")
-	ErrTotalLimit     = errors.New("total limit reached")
-	ErrPersonalLimit  = errors.New("personal limit reached")
-	ErrArchivedClient = errors.New("client archived")
-	ErrConfirmation   = errors.New("confirmation required")
+	ErrRevoked            = errors.New("coupon revoked")
+	ErrExpired            = errors.New("coupon expired")
+	ErrTotalLimit         = errors.New("total limit reached")
+	ErrPersonalLimit      = errors.New("personal limit reached")
+	ErrPreviousRedemption = errors.New("client has a previous redemption")
+	ErrArchivedClient     = errors.New("client archived")
+	ErrConfirmation       = errors.New("confirmation required")
 )
 
 type RedemptionInput struct {
@@ -74,6 +75,8 @@ func (s Store) Eligibility(ctx context.Context, owner, couponID, clientID string
  WHEN c.total_limit IS NOT NULL AND c.used_count>=c.total_limit THEN 'total_limit'
  WHEN c.per_client_limit IS NOT NULL AND
  (SELECT count(*) FROM coupon_redemptions u WHERE u.specialist_id=c.specialist_id AND u.coupon_id=c.id AND u.client_id=p.id AND u.canceled_at IS NULL)>=c.per_client_limit THEN 'personal_limit'
+ WHEN c.first_visit_only AND EXISTS
+ (SELECT 1 FROM coupon_redemptions u WHERE u.specialist_id=c.specialist_id AND u.client_id=p.id AND u.canceled_at IS NULL) THEN 'previous_redemption'
  ELSE 'eligible' END
  FROM coupons c JOIN clients p ON p.specialist_id=c.specialist_id AND p.id=$3
  WHERE c.specialist_id=$1 AND c.id=$2`, owner, couponID, clientID).Scan(&out.Status)
@@ -151,7 +154,9 @@ func (s Store) Redeem(ctx context.Context, owner, key string, in RedemptionInput
 		return Redemption{}, false, err
 	}
 	var archived bool
-	err = tx.QueryRow(ctx, `SELECT archived FROM clients WHERE specialist_id=$1 AND id=$2 FOR SHARE`, owner, in.ClientID).Scan(&archived)
+	// Serialize all new uses for this client, including uses of different coupons.
+	// NO KEY UPDATE still permits foreign-key checks without locking other coupons.
+	err = tx.QueryRow(ctx, `SELECT archived FROM clients WHERE specialist_id=$1 AND id=$2 FOR NO KEY UPDATE`, owner, in.ClientID).Scan(&archived)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Redemption{}, false, ErrNotFound
 	}
@@ -177,6 +182,15 @@ func (s Store) Redeem(ctx context.Context, owner, key string, in RedemptionInput
 		}
 		if count >= int64(*personal) {
 			return Redemption{}, false, ErrPersonalLimit
+		}
+	}
+	if first {
+		var previous bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM coupon_redemptions WHERE specialist_id=$1 AND client_id=$2 AND canceled_at IS NULL)`, owner, in.ClientID).Scan(&previous); err != nil {
+			return Redemption{}, false, err
+		}
+		if previous {
+			return Redemption{}, false, ErrPreviousRedemption
 		}
 	}
 	// now() is the transaction START; a request may have waited past expiry on locks.

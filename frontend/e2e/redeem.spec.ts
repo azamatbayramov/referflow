@@ -2,6 +2,220 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { manage } from './helpers'
 
+test('first-visit coupons reject other coupon uses and recheck a stale preview', async ({
+  page,
+  context,
+  baseURL,
+}, info) => {
+  const login = `first-history-${randomBytes(8).toString('hex')}`
+  const password = randomBytes(12).toString('base64url')
+  manage(
+    [
+      'create-user',
+      '--login',
+      login,
+      '--name',
+      'Тестовый специалист',
+      '--password-stdin',
+    ],
+    password,
+  )
+  const origin = new URL(baseURL!).origin
+  expect(
+    (
+      await context.request.post('/api/auth/login', {
+        headers: { Origin: origin },
+        data: { login, password },
+      })
+    ).status(),
+  ).toBe(200)
+  const session = await (await context.request.get('/api/auth/session')).json()
+  const headers = { Origin: origin, 'X-CSRF-Token': session.csrf_token }
+  const clientResponse = await context.request.post('/api/clients', {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: { name: 'Получатель с историей' },
+  })
+  expect(clientResponse.status()).toBe(201)
+  const client = await clientResponse.json()
+  const coupons = []
+  for (const firstVisit of [false, true]) {
+    const response = await context.request.post('/api/coupons', {
+      headers: { ...headers, 'Idempotency-Key': randomUUID() },
+      data: {
+        discount_type: 'percent',
+        value: '15',
+        total_limit: null,
+        per_client_limit: null,
+        first_visit_only: firstVisit,
+      },
+    })
+    expect(response.status()).toBe(201)
+    coupons.push(await response.json())
+  }
+  const [ordinary, firstVisit] = coupons
+  const priorResponse = await context.request.post('/api/redemptions', {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: {
+      coupon_id: ordinary.id,
+      client_id: client.id,
+      single_coupon_confirmed: true,
+    },
+  })
+  expect(priorResponse.status()).toBe(201)
+  const prior = await priorResponse.json()
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Применить', exact: true }).click()
+  const workspace = page.getByRole('region', {
+    name: 'Применение купона',
+    exact: true,
+  })
+  await workspace
+    .getByLabel('Номер купона для применения', { exact: true })
+    .fill(firstVisit.code)
+  await workspace
+    .getByRole('button', { name: 'Проверить купон', exact: true })
+    .click()
+  await workspace
+    .getByRole('button', { name: 'Выбрать получателя', exact: true })
+    .click()
+  await workspace
+    .getByLabel('Найти получателя скидки', { exact: true })
+    .fill(client.name)
+  await workspace
+    .getByRole('button', { name: `Выбрать: ${client.name}`, exact: true })
+    .click()
+  await expect(workspace.getByRole('alert')).toContainText(
+    'уже есть неотменённое применение',
+  )
+  const single = workspace.getByLabel(
+    'Подтверждаю: на этот фактический прием применяется один купон',
+    { exact: true },
+  )
+  const first = workspace.getByLabel(
+    'Подтверждаю: это первое посещение этого специалиста с учетом прежних приемов',
+    { exact: true },
+  )
+  await expect(single).not.toBeVisible()
+  await expect(
+    workspace.getByRole('button', {
+      name: 'Подтвердить использование',
+      exact: true,
+    }),
+  ).not.toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('first-visit-unavailable.png'),
+    fullPage: true,
+  })
+
+  const cancel = await context.request.post(
+    `/api/redemptions/${prior.id}/cancel`,
+    {
+      headers,
+      data: { reason: 'Исправление ошибочного купона' },
+    },
+  )
+  expect(cancel.status()).toBe(200)
+  await workspace.getByRole('button', { name: 'Изменить', exact: true }).click()
+  await workspace
+    .getByLabel('Найти получателя скидки', { exact: true })
+    .fill(client.name)
+  await workspace
+    .getByRole('button', { name: `Выбрать: ${client.name}`, exact: true })
+    .click()
+  await expect(single).toBeVisible()
+  await expect(single).not.toBeChecked()
+  await expect(first).not.toBeChecked()
+
+  // Another tab changes the history after the read-only availability check.
+  const concurrentResponse = await context.request.post('/api/redemptions', {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: {
+      coupon_id: ordinary.id,
+      client_id: client.id,
+      single_coupon_confirmed: true,
+    },
+  })
+  expect(concurrentResponse.status()).toBe(201)
+  const concurrent = await concurrentResponse.json()
+  await single.check()
+  await first.check()
+  const rejection = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/redemptions') &&
+      response.request().method() === 'POST',
+  )
+  await workspace
+    .getByRole('button', { name: 'Подтвердить использование', exact: true })
+    .click()
+  const rejected = await rejection
+  expect(rejected.status()).toBe(422)
+  expect(await rejected.json()).toEqual({
+    status: 'previous_redemption_exists',
+  })
+  await expect(workspace.getByRole('alert').first()).toContainText(
+    'уже есть неотменённое применение',
+  )
+  const unchanged = await (
+    await context.request.get(`/api/coupons/${firstVisit.id}`)
+  ).json()
+  expect(unchanged.coupon.used_count).toBe(0)
+  const beforeReplacement = await (
+    await context.request.post('/api/redemptions/search', {
+      headers,
+      data: { client_id: client.id },
+    })
+  ).json()
+  expect(
+    beforeReplacement.items.map((entry: { id: string }) => entry.id).sort(),
+  ).toEqual([prior.id, concurrent.id].sort())
+
+  expect(
+    (
+      await context.request.post(`/api/redemptions/${concurrent.id}/cancel`, {
+        headers,
+        data: { reason: 'Явная замена ошибочного применения' },
+      })
+    ).status(),
+  ).toBe(200)
+  await workspace.getByRole('button', { name: 'Изменить', exact: true }).click()
+  await workspace
+    .getByLabel('Найти получателя скидки', { exact: true })
+    .fill(client.name)
+  await workspace
+    .getByRole('button', { name: `Выбрать: ${client.name}`, exact: true })
+    .click()
+  await expect(single).toBeVisible()
+  await expect(single).not.toBeChecked()
+  await expect(first).not.toBeChecked()
+  await single.check()
+  await first.check()
+  await workspace
+    .getByRole('button', { name: 'Подтвердить использование', exact: true })
+    .click()
+  await expect(
+    workspace.getByRole('heading', { name: 'Купон применён', exact: true }),
+  ).toBeFocused()
+  const final = await (
+    await context.request.get(`/api/coupons/${firstVisit.id}`)
+  ).json()
+  expect(final.coupon.used_count).toBe(1)
+  const history = await (
+    await context.request.post('/api/redemptions/search', {
+      headers,
+      data: { client_id: client.id },
+    })
+  ).json()
+  expect(history.items).toHaveLength(3)
+  expect(
+    history.items
+      .filter((entry: { canceled_at: string | null }) => !entry.canceled_at)
+      .map((entry: { coupon_id: string; first_visit_confirmed: boolean }) => ({
+        coupon: entry.coupon_id,
+        first: entry.first_visit_confirmed,
+      })),
+  ).toEqual([{ coupon: firstVisit.id, first: true }])
+})
+
 test('dedicated redemption checks the recipient and preserves a lost confirmation across sections', async ({
   page,
   context,
