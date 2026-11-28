@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { nextTick, onBeforeUnmount, ref } from 'vue'
 import CouponUseForm from './CouponUseForm.vue'
 import { redemptionValue } from '../redemptions'
 import type { CouponTerms } from '../coupon-terms'
@@ -13,6 +13,13 @@ const props = defineProps<{ csrfToken: string }>()
 const emit = defineEmits<{ expired: [] }>()
 const code = ref('')
 const coupon = ref<Coupon | null>(null)
+const stage = ref<'input' | 'details' | 'recipient'>('input')
+const title = ref<HTMLElement | null>(null)
+const headings = {
+  input: 'Применить купон',
+  details: 'Условия купона',
+  recipient: 'Получатель и подтверждение',
+}
 const busy = ref(false),
   pending = ref(false),
   error = ref(''),
@@ -23,6 +30,17 @@ const statusLabels: Record<string, string> = {
   exhausted: 'Купон израсходован: исчерпан общий лимит',
   expired: 'Срок действия купона истек',
   revoked: 'Купон отозван',
+}
+async function goTo(next: typeof stage.value) {
+  if (busy.value || pending.value) return
+  stage.value = next
+  await nextTick()
+  if (!alive || !title.value?.getClientRects().length) return
+  title.value.focus({ preventScroll: true })
+  title.value.scrollIntoView({ block: 'start' })
+}
+function back() {
+  void goTo(stage.value === 'recipient' ? 'details' : 'input')
 }
 async function request(path: string, body?: unknown) {
   const response = await fetch(`/api/coupons${path}`, {
@@ -60,6 +78,8 @@ async function find() {
     coupon.value = page.items[0] ?? null
     if (!coupon.value)
       error.value = 'Купон с таким номером не найден. Проверьте номер.'
+    busy.value = false
+    await goTo('details')
   } catch (e) {
     if (alive)
       error.value = e instanceof Error ? e.message : 'Нет связи с сервисом.'
@@ -88,11 +108,27 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <section class="redemption-workspace" aria-label="Применение купона">
+    <button
+      v-if="stage !== 'input'"
+      class="text-button back-button"
+      type="button"
+      :disabled="busy || pending"
+      @click="back"
+    >
+      {{
+        stage === 'recipient' ? '← Назад к условиям' : '← Изменить номер купона'
+      }}
+    </button>
     <div class="workspace-heading">
-      <h2>Применить купон</h2>
-      <p class="muted">Проверьте купон, затем выберите получателя скидки.</p>
+      <p class="eyebrow">
+        Шаг {{ stage === 'input' ? 1 : stage === 'details' ? 2 : 3 }} из 3
+      </p>
+      <h2 ref="title" tabindex="-1">{{ headings[stage] }}</h2>
+      <p v-if="stage === 'input'" class="muted">
+        Проверьте купон, затем выберите получателя скидки.
+      </p>
     </div>
-    <div class="scanner-placeholder" role="note">
+    <div v-show="stage === 'input'" class="scanner-placeholder" role="note">
       <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true">
         <path
           d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M7 12h10"
@@ -105,7 +141,8 @@ onBeforeUnmount(() => {
       ><span>Камера появится здесь. Пока введите номер купона ниже.</span>
     </div>
     <form
-      class="coupon-search-bar"
+      v-show="stage === 'input'"
+      class="coupon-search-bar redemption-number-form"
       role="search"
       aria-label="Проверка купона"
       @submit.prevent="find"
@@ -130,7 +167,7 @@ onBeforeUnmount(() => {
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <template v-if="coupon">
-      <div class="coupon-summary">
+      <div v-show="stage !== 'input'" class="coupon-summary">
         <h3>Купон № {{ coupon.code }} · {{ redemptionValue(coupon) }}</h3>
         <p class="status-chip" :class="`status-${coupon.status}`" role="status">
           {{ statusLabels[coupon.status] }}
@@ -166,8 +203,20 @@ onBeforeUnmount(() => {
           {{ coupon.restrictions }}
         </p>
       </div>
+      <button
+        v-if="stage === 'details' && coupon.status === 'available'"
+        class="primary"
+        type="button"
+        :disabled="busy || pending"
+        @click="goTo('recipient')"
+      >
+        Выбрать получателя
+      </button>
       <CouponUseForm
-        v-show="coupon.status === 'available' || pending || revision > 0"
+        v-show="
+          stage === 'recipient' &&
+          (coupon.status === 'available' || pending || revision > 0)
+        "
         :key="coupon.id"
         :coupon="coupon"
         :csrf-token="csrfToken"

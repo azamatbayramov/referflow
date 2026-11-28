@@ -1734,6 +1734,9 @@ textarea {
   position: relative;
   flex-shrink: 0;
 }
+.template-menu .text-button {
+  text-decoration: none;
+}
 .template-menu > button {
   min-width: 48px;
   min-height: 48px;
@@ -1756,6 +1759,29 @@ textarea {
   width: 100%;
   text-align: left;
   min-height: 48px;
+  padding: 12px 14px;
+  border-radius: 6px;
+}
+.template-menu-actions button:hover,
+.template-menu-actions button:focus-visible {
+  background: #edf2e8;
+}
+.workspace .check-label.archive-filter {
+  align-items: center;
+  justify-self: start;
+  width: fit-content;
+  min-height: 48px;
+  margin: 0;
+  padding: 0;
+  gap: 8px;
+}
+.archive-filter input[type='checkbox'] {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
 }
 .template-restrictions {
   white-space: pre-wrap;
@@ -1795,6 +1821,16 @@ textarea {
 .redemption-workspace {
   max-width: 760px;
   margin: 0 auto;
+}
+.redemption-number-form {
+  flex-direction: column;
+  max-width: none;
+}
+.redemption-number-form input {
+  flex: none;
+}
+.redemption-number-form button {
+  justify-content: center;
 }
 .coupon-fields .check-label {
   align-items: center;

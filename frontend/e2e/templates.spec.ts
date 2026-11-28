@@ -124,6 +124,10 @@ test('immutable templates retain coupon sources and survive archiving', async ({
   await page
     .getByRole('button', { name: 'Действия: Близким Тестовый', exact: true })
     .click()
+  await page.screenshot({
+    path: info.outputPath('template-menu.png'),
+    fullPage: true,
+  })
   await page
     .getByRole('button', { name: 'Созданные купоны', exact: true })
     .click()

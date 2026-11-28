@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 import { manage } from './helpers'
 async function login(page: Page) {
@@ -72,14 +72,43 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   await expect(
     page.getByText('Статус карточки изменен.', { exact: true }),
   ).toBeVisible()
-  await page.getByLabel('Показать', { exact: true }).selectOption('archived')
+  const control = await context.request.post('/api/clients', {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: { name: 'Контрольный активный' },
+  })
+  expect(control.status()).toBe(201)
+  await page.getByLabel('Поиск по имени или телефону').fill('')
+  const archived = page.getByRole('checkbox', {
+    name: 'Архивированные',
+    exact: true,
+  })
+  await expect(archived).not.toBeChecked()
+  await page.getByRole('button', { name: 'Найти', exact: true }).click()
+  await expect(
+    page.getByRole('button', { name: /Контрольный активный.*Открыть/ }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: /Анна Исправленная.*В архиве/ }),
+  ).not.toBeVisible()
+  await archived.check()
+  await expect(
+    page.getByRole('button', { name: /Контрольный активный.*Открыть/ }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: /Анна Исправленная.*В архиве/ }),
+  ).toBeVisible()
+  await archived.uncheck()
+  await expect(
+    page.getByRole('button', { name: /Анна Исправленная.*В архиве/ }),
+  ).not.toBeVisible()
+  await archived.check()
   await page
     .getByRole('button', { name: /Анна Исправленная.*В архиве/ })
     .click()
   await page
     .getByRole('button', { name: 'Вернуть из архива', exact: true })
     .click()
-  await page.getByLabel('Показать', { exact: true }).selectOption('active')
+  await archived.uncheck()
   await page.getByRole('button', { name: 'Добавить клиента' }).click()
   await page.getByLabel('Имя / ФИО').fill('Другой Тестовый')
   await page.getByLabel('Телефон (необязательно)').fill('+7 (900) 000-00-02')

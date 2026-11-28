@@ -280,7 +280,7 @@ onBeforeUnmount(() => {
           <label for="template-search">Название шаблона</label
           ><input id="template-search" v-model="query" maxlength="120" />
         </div>
-        <label class="check-label"
+        <label class="check-label archive-filter"
           ><input v-model="showArchived" type="checkbox" /><span
             >Показывать архивированные</span
           ></label

@@ -56,6 +56,19 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
   const number = workspace.getByLabel('Номер купона для применения', {
     exact: true,
   })
+  const check = workspace.getByRole('button', {
+    name: 'Проверить купон',
+    exact: true,
+  })
+  const numberBox = await number.boundingBox()
+  const checkBox = await check.boundingBox()
+  expect(numberBox).not.toBeNull()
+  expect(checkBox).not.toBeNull()
+  expect(checkBox!.y).toBeGreaterThanOrEqual(numberBox!.y + numberBox!.height)
+  await page.screenshot({
+    path: info.outputPath('redeem-number.png'),
+    fullPage: true,
+  })
   // Choose a valid but absent number rather than depending on random issuance.
   const absent = coupon.code === '000000' ? '000001' : '000000'
   await number.fill(absent)
@@ -63,6 +76,14 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
     .getByRole('button', { name: 'Проверить купон', exact: true })
     .click()
   await expect(workspace.getByRole('alert')).toContainText('не найден')
+  await expect(number).not.toBeVisible()
+  await expect(
+    workspace.getByRole('button', { name: 'Выбрать получателя', exact: true }),
+  ).not.toBeVisible()
+  await workspace
+    .getByRole('button', { name: '← Изменить номер купона', exact: true })
+    .click()
+  await expect(number).toHaveValue(absent)
   await number.fill(coupon.code)
   await workspace
     .getByRole('button', { name: 'Проверить купон', exact: true })
@@ -73,6 +94,21 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
   await expect(
     workspace.getByText('Только консультация', { exact: true }).first(),
   ).toBeVisible()
+  await expect(
+    workspace.getByRole('heading', { name: 'Условия купона', exact: true }),
+  ).toBeFocused()
+  await expect(number).not.toBeVisible()
+  await expect(workspace.getByRole('note')).not.toBeVisible()
+  await expect(
+    workspace.getByLabel('Найти получателя скидки', { exact: true }),
+  ).not.toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('redeem-conditions.png'),
+    fullPage: true,
+  })
+  await workspace
+    .getByRole('button', { name: 'Выбрать получателя', exact: true })
+    .click()
   const single = workspace.getByLabel(
     'Подтверждаю: на этот фактический прием применяется один купон',
     { exact: true },
@@ -90,6 +126,18 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
     .getByLabel('Получатель скидки', { exact: true })
     .selectOption(client.id)
   await expect(single).toBeVisible()
+  await expect(single).not.toBeChecked()
+  await expect(first).not.toBeChecked()
+  await workspace
+    .getByRole('button', { name: '← Назад к условиям', exact: true })
+    .click()
+  await expect(single).not.toBeVisible()
+  await workspace
+    .getByRole('button', { name: 'Выбрать получателя', exact: true })
+    .click()
+  await expect(
+    workspace.getByLabel('Получатель скидки', { exact: true }),
+  ).toHaveValue(client.id)
   await expect(single).not.toBeChecked()
   await expect(first).not.toBeChecked()
   await page.screenshot({
@@ -120,6 +168,9 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
     }),
   ).toBeVisible()
   await expect(number).toBeDisabled()
+  await expect(
+    workspace.getByRole('button', { name: '← Назад к условиям', exact: true }),
+  ).toBeDisabled()
   await page.getByRole('button', { name: 'Шаблоны', exact: true }).click()
   await page.getByRole('button', { name: 'Применить', exact: true }).click()
   await workspace
@@ -153,6 +204,12 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
   )
   expect(revoked.status()).toBe(200)
   await workspace
+    .getByRole('button', { name: '← Назад к условиям', exact: true })
+    .click()
+  await workspace
+    .getByRole('button', { name: '← Изменить номер купона', exact: true })
+    .click()
+  await workspace
     .getByRole('button', { name: 'Проверить купон', exact: true })
     .click()
   await expect(
@@ -160,6 +217,9 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
   ).toBeVisible()
   await expect(
     workspace.getByLabel('Найти получателя скидки', { exact: true }),
+  ).not.toBeVisible()
+  await expect(
+    workspace.getByRole('button', { name: 'Выбрать получателя', exact: true }),
   ).not.toBeVisible()
   await page.setViewportSize({ width: 320, height: 800 })
   expect(

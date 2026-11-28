@@ -24,7 +24,7 @@ const props = defineProps<{ csrfToken: string; active: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 const items = ref<Client[]>([])
 const query = ref('')
-const state = ref('active')
+const showArchived = ref(false)
 const offset = ref(0)
 const hasMore = ref(false)
 const loading = ref(false)
@@ -100,7 +100,11 @@ async function load(reset = true) {
   try {
     const page = await api(
       '/search',
-      { query: query.value, state: state.value, offset: requestedOffset },
+      {
+        query: query.value,
+        state: showArchived.value ? 'all' : 'active',
+        offset: requestedOffset,
+      },
       'POST',
       controller.signal,
     )
@@ -371,12 +375,14 @@ onBeforeUnmount(() => {
               Найти
             </button>
           </div>
-          <label for="client-state">Показать</label
-          ><select id="client-state" v-model="state" @change="load()">
-            <option value="active">Активные</option>
-            <option value="archived">Архив</option>
-            <option value="all">Все клиенты</option>
-          </select>
+          <label class="check-label archive-filter" for="client-state"
+            ><input
+              id="client-state"
+              v-model="showArchived"
+              type="checkbox"
+              @change="load()"
+            /><span>Архивированные</span></label
+          >
         </form>
         <p v-if="loading" class="muted" role="status">Загружаем клиентов…</p>
         <p v-else-if="!items.length" class="empty-clients">
