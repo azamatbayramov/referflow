@@ -21,6 +21,30 @@ const timed = computed({
     terms.value.expires_on = value ? '' : null
   },
 })
+const limitPresets = [
+  {
+    title: 'Одно применение',
+    hint: 'Один раз для одного человека',
+    total: 1,
+    personal: 1,
+  },
+  {
+    title: 'Каждому один раз',
+    hint: 'Общий лимит не ограничен',
+    total: null,
+    personal: 1,
+  },
+  {
+    title: 'Без лимитов',
+    hint: 'Общий и личный лимит не заданы',
+    total: null,
+    personal: null,
+  },
+]
+function applyLimits(total: number | null, personal: number | null) {
+  terms.value.total_limit = total
+  terms.value.per_client_limit = personal
+}
 </script>
 <template>
   <div class="coupon-term-fields">
@@ -79,6 +103,28 @@ const timed = computed({
           <p>Лимиты действуют на один купон, а не на весь шаблон.</p>
         </div>
       </div>
+      <div
+        class="limit-presets"
+        role="group"
+        aria-label="Быстрый выбор лимитов"
+      >
+        <button
+          v-for="preset in limitPresets"
+          :key="preset.title"
+          type="button"
+          :aria-pressed="
+            terms.total_limit === preset.total &&
+            terms.per_client_limit === preset.personal
+          "
+          @click="applyLimits(preset.total, preset.personal)"
+        >
+          <strong>{{ preset.title }}</strong>
+          <span>{{ preset.hint }}</span>
+        </button>
+      </div>
+      <p class="preset-help">
+        Меняются только лимиты. Ниже можно задать свои значения.
+      </p>
       <div class="form-columns">
         <div>
           <label :for="`${prefix}-total-mode`">Общий лимит</label

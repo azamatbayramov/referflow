@@ -121,6 +121,7 @@ test('shared layouts remain usable across cabinet screens and the public coupon'
       await expect(
         page.getByRole('button', { name: section, exact: true }),
       ).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.locator('main h2:visible').first()).toBeFocused()
       if (section === 'Купоны') {
         await page.getByLabel('Номер купона', { exact: true }).fill(coupon.code)
         await page.getByRole('button', { name: 'Найти', exact: true }).click()
@@ -169,6 +170,41 @@ test('shared layouts remain usable across cabinet screens and the public coupon'
     height: 900,
   })
   await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  await page.locator('.coupon-filters summary').click()
+  await page
+    .getByLabel('Показать купоны', { exact: true })
+    .selectOption('available')
+  await page
+    .getByLabel('Применения купона', { exact: true })
+    .selectOption('unused')
+  await page.locator('.coupon-filters summary').click()
+  const activeFilters = page.getByLabel('Активные фильтры', { exact: true })
+  await expect(
+    activeFilters.getByRole('button', {
+      name: 'Убрать фильтр: Доступен',
+      exact: true,
+    }),
+  ).toBeVisible()
+  await expect(
+    activeFilters.getByRole('button', {
+      name: 'Убрать фильтр применений',
+      exact: true,
+    }),
+  ).toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('active-filters.png'),
+    fullPage: true,
+  })
+  await activeFilters
+    .getByRole('button', { name: 'Сбросить фильтры', exact: true })
+    .click()
+  await expect(activeFilters).toHaveCount(0)
+  await expect(page.getByLabel('Номер купона', { exact: true })).toHaveValue(
+    coupon.code,
+  )
+  await expect(
+    page.getByRole('button', { name: new RegExp(`№ ${coupon.code}`) }),
+  ).toBeVisible()
   await page.getByRole('button', { name: 'Выдать купон', exact: true }).click()
   await expect(page.getByLabel('Скидка, %', { exact: true })).toBeVisible()
   await page.getByLabel('Скидка, %', { exact: true }).fill('18')
@@ -216,6 +252,41 @@ test('shared layouts remain usable across cabinet screens and the public coupon'
       exact: true,
     }),
   ).toBeVisible()
+  const presets = page.getByRole('group', { name: 'Быстрый выбор лимитов' })
+  await presets.getByRole('button', { name: /^Одно применение/ }).click()
+  await expect(
+    page.getByLabel('Всего использований', { exact: true }),
+  ).toHaveValue('1')
+  await expect(
+    page.getByLabel('Использований на клиента', { exact: true }),
+  ).toHaveValue('1')
+  await presets.getByRole('button', { name: /^Без лимитов/ }).click()
+  await expect(page.getByLabel('Общий лимит', { exact: true })).toHaveValue(
+    'true',
+  )
+  await expect(
+    page.getByLabel('На одного клиента', { exact: true }),
+  ).toHaveValue('true')
+  await presets.getByRole('button', { name: /^Каждому один раз/ }).click()
+  await expect(page.getByLabel('Общий лимит', { exact: true })).toHaveValue(
+    'true',
+  )
+  await expect(
+    page.getByLabel('Использований на клиента', { exact: true }),
+  ).toHaveValue('1')
+  await expect(page.getByLabel('Скидка, %', { exact: true })).toHaveValue('18')
+  await expect(
+    page.getByLabel('Только первое посещение специалиста', { exact: true }),
+  ).toBeChecked()
+  await expect(
+    page.getByLabel('Последний день действия', { exact: true }),
+  ).toHaveValue(yesterday.toISOString().slice(0, 10))
+  await expect(
+    page.getByLabel('Ограничения по услугам (необязательно)'),
+  ).toHaveValue('Только консультация\nПолные условия без сокращения.')
+  await page.getByLabel('Общий лимит', { exact: true }).selectOption('false')
+  await page.getByLabel('Всего использований', { exact: true }).fill('4')
+  await expect(presets.locator('[aria-pressed=true]')).toHaveCount(0)
   await page.screenshot({
     path: info.outputPath('issue-form.png'),
     fullPage: true,
@@ -237,6 +308,10 @@ test('shared layouts remain usable across cabinet screens and the public coupon'
   await expect(
     page.getByText(terms.restrictions, { exact: true }),
   ).toBeVisible()
+  await page.getByText('Как воспользоваться купоном', { exact: true }).click()
+  await expect(page.locator('.public-guide')).toContainText(
+    'Бумажная и цифровая версии используют одни лимиты.',
+  )
   for (const width of [320, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     expect(

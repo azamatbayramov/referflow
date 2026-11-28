@@ -39,6 +39,7 @@ test('issue percent coupon, find generated code, inspect terms and permanently r
     headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
     data: { name: 'Тестовый Рекомендатель' },
   })
+  expect(clientResponse.status()).toBe(201)
   const client = await clientResponse.json()
   await page.getByRole('button', { name: 'Выдать купон', exact: true }).click()
   await page.getByLabel('Скидка, %', { exact: true }).fill('12,50')
@@ -61,10 +62,55 @@ test('issue percent coupon, find generated code, inspect terms and permanently r
     .getByLabel('Найти клиента', { exact: true })
     .fill('Тестовый Рекомендатель')
   await page.getByRole('button', { name: 'Искать', exact: true }).click()
-  await expect(page.locator('#referrer-client option')).toHaveCount(2)
+  await expect(
+    page.getByRole('button', {
+      name: `Выбрать рекомендателя: ${client.name}`,
+      exact: true,
+    }),
+  ).toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('referrer-results.png'),
+    fullPage: true,
+  })
   await page
-    .getByLabel('Клиент, которому выдан купон', { exact: true })
-    .selectOption(client.id)
+    .getByRole('button', {
+      name: `Выбрать рекомендателя: ${client.name}`,
+      exact: true,
+    })
+    .click()
+  await expect(
+    page.getByLabel('Кто передаст купон', { exact: true }),
+  ).toContainText(client.name)
+  await page
+    .getByRole('button', { name: 'Убрать клиента', exact: true })
+    .click()
+  await expect(page.getByLabel('Найти клиента', { exact: true })).toHaveValue(
+    '',
+  )
+  await page
+    .getByLabel('Найти клиента', { exact: true })
+    .fill('Нет такого рекомендателя')
+  await page.getByRole('button', { name: 'Искать', exact: true }).click()
+  await expect(
+    page.getByText(
+      'Клиент не найден. Измените запрос или выдайте купон без указания рекомендателя.',
+      { exact: true },
+    ),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', {
+      name: `Выбрать рекомендателя: ${client.name}`,
+      exact: true,
+    }),
+  ).toHaveCount(0)
+  await page.getByLabel('Найти клиента', { exact: true }).fill(client.name)
+  await page.getByRole('button', { name: 'Искать', exact: true }).click()
+  await page
+    .getByRole('button', {
+      name: `Выбрать рекомендателя: ${client.name}`,
+      exact: true,
+    })
+    .click()
   await page.screenshot({
     path: info.outputPath('issue-form.png'),
     fullPage: true,
@@ -175,6 +221,126 @@ test('issue percent coupon, find generated code, inspect terms and permanently r
     ),
   ).toBe(true)
 })
+test('detach an archived source without losing the coupon draft', async ({
+  page,
+  context,
+  baseURL,
+}, info) => {
+  await login(page)
+  const session = await (await context.request.get('/api/auth/session')).json()
+  const headers = {
+    Origin: new URL(baseURL!).origin,
+    'X-CSRF-Token': session.csrf_token,
+  }
+  const terms = {
+    name: 'Архивируемый шаблон',
+    discount_type: 'percent',
+    value: '10',
+    restrictions: 'Исходные условия',
+    total_limit: 5,
+    per_client_limit: 1,
+    first_visit_only: false,
+    expires_on: null,
+    archived: false,
+  }
+  const response = await context.request.post('/api/coupons/templates', {
+    headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+    data: terms,
+  })
+  expect(response.status()).toBe(201)
+  const template = await response.json()
+  const clientResponse = await context.request.post('/api/clients', {
+    headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+    data: { name: 'Связанный рекомендатель' },
+  })
+  expect(clientResponse.status()).toBe(201)
+  const referrer = await clientResponse.json()
+  await page.getByRole('button', { name: 'Выдать купон', exact: true }).click()
+  await page
+    .getByRole('button', { name: 'Архивируемый шаблон · 10 %', exact: true })
+    .click()
+  await page.getByLabel('Скидка, %', { exact: true }).fill('23')
+  await page.getByLabel('Всего использований', { exact: true }).fill('7')
+  await page
+    .getByLabel('Только первое посещение специалиста', { exact: true })
+    .check()
+  await page.getByLabel('Указать срок действия', { exact: true }).check()
+  await page
+    .getByLabel('Последний день действия', { exact: true })
+    .fill('2099-12-31')
+  await page
+    .getByLabel('Ограничения по услугам (необязательно)')
+    .fill('Изменённые условия\nБез потери текста.')
+  await page
+    .getByText('Кто передаст купон (необязательно)', { exact: true })
+    .click()
+  await page.getByLabel('Найти клиента', { exact: true }).fill(referrer.name)
+  await page.getByLabel('Найти клиента', { exact: true }).press('Enter')
+  await page
+    .getByRole('button', {
+      name: `Выбрать рекомендателя: ${referrer.name}`,
+      exact: true,
+    })
+    .click()
+  const archived = await context.request.put(
+    `/api/coupons/templates/${template.id}`,
+    {
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      data: { ...terms, archived: true, version: template.version },
+    },
+  )
+  expect(archived.status()).toBe(200)
+  const rejected = page.waitForResponse(
+    (res) =>
+      res.url().endsWith('/api/coupons') && res.request().method() === 'POST',
+  )
+  await page.getByRole('button', { name: 'Выдать купон', exact: true }).click()
+  expect((await rejected).status()).toBe(400)
+  await expect(page.getByRole('alert')).toContainText('не в архиве')
+  await page
+    .getByRole('button', { name: 'Отвязать шаблон', exact: true })
+    .click()
+  await expect(
+    page.getByRole('button', { name: 'Отвязать шаблон', exact: true }),
+  ).toHaveCount(0)
+  await expect(page.getByLabel('Скидка, %', { exact: true })).toHaveValue('23')
+  await expect(
+    page.getByLabel('Всего использований', { exact: true }),
+  ).toHaveValue('7')
+  await expect(
+    page.getByLabel('Только первое посещение специалиста', { exact: true }),
+  ).toBeChecked()
+  await expect(
+    page.getByLabel('Последний день действия', { exact: true }),
+  ).toHaveValue('2099-12-31')
+  await expect(
+    page.getByLabel('Ограничения по услугам (необязательно)'),
+  ).toHaveValue('Изменённые условия\nБез потери текста.')
+  await expect(
+    page.getByLabel('Кто передаст купон', { exact: true }),
+  ).toContainText(referrer.name)
+  await page.screenshot({
+    path: info.outputPath('detached-draft.png'),
+    fullPage: true,
+  })
+  await page.getByRole('button', { name: 'Выдать купон', exact: true }).click()
+  await expect(page.getByText('Купон выдан.', { exact: true })).toBeVisible()
+  const issued = await (
+    await context.request.post('/api/coupons/search', { headers, data: {} })
+  ).json()
+  expect(issued.items).toHaveLength(1)
+  expect(issued.items[0]).toMatchObject({
+    template_id: null,
+    referrer_client_id: referrer.id,
+    value: '23.00',
+    total_limit: 7,
+    per_client_limit: 1,
+    first_visit_only: true,
+    expires_on: '2099-12-31',
+    restrictions: 'Изменённые условия\nБез потери текста.',
+  })
+})
+
 test('fixed perpetual coupon survives lost response with independent unlimited budgets', async ({
   page,
   context,

@@ -470,6 +470,18 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
   ).json()
   expect(history.items).toHaveLength(1)
   expect(history.items[0].client_id).toBe(client.id)
+  const receipt = workspace.getByRole('region', {
+    name: 'Запись о применении',
+    exact: true,
+  })
+  await expect(
+    receipt.getByRole('heading', { name: 'Применение записано', exact: true }),
+  ).toBeVisible()
+  await expect(receipt.locator('time')).toHaveAttribute(
+    'datetime',
+    history.items[0].confirmed_at,
+  )
+  await expect(receipt).toContainText(history.items[0].author_name)
   await workspace
     .getByRole('button', { name: 'Новое применение купона', exact: true })
     .click()
@@ -638,6 +650,16 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
   )
   expect(canceled).toBeDefined()
   expect(canceled.canceled_at).not.toBeNull()
+  await expect(
+    receipt.getByRole('heading', { name: 'Применение отменено', exact: true }),
+  ).toBeVisible()
+  await expect(receipt.locator('time').nth(1)).toHaveAttribute(
+    'datetime',
+    canceled.canceled_at,
+  )
+  await expect(receipt.locator('.receipt-reason')).toHaveText(
+    canceled.cancel_reason,
+  )
   expect(canceled.cancel_reason).toBe(
     'Ошибочное применение: проверка отмены из результата',
   )

@@ -18,6 +18,7 @@ const section = ref<
 >('coupons')
 const clientsVisited = ref(false)
 const keyboardOpen = ref(false)
+const mainContent = ref<HTMLElement | null>(null)
 const scrollPositions: Partial<Record<typeof section.value, number>> = {}
 async function selectSection(next: typeof section.value) {
   if (next === section.value) return
@@ -26,6 +27,16 @@ async function selectSection(next: typeof section.value) {
   section.value = next
   await nextTick()
   window.scrollTo({ top: scrollPositions[next] ?? 0 })
+}
+async function navigate(next: typeof section.value) {
+  await selectSection(next)
+  const heading = Array.from(
+    mainContent.value?.querySelectorAll<HTMLElement>('h2') ?? [],
+  ).find((element) => element.getClientRects().length)
+  if (heading) {
+    heading.tabIndex = -1
+    heading.focus({ preventScroll: true })
+  }
 }
 function updateKeyboard() {
   const viewport = window.visualViewport
@@ -282,11 +293,7 @@ onBeforeUnmount(() => {
       </details>
       <span v-else class="header-note">Кабинет специалиста</span>
     </header>
-    <CabinetNavigation
-      v-if="session"
-      :active="section"
-      @select="selectSection"
-    />
+    <CabinetNavigation v-if="session" :active="section" @select="navigate" />
     <main
       v-if="state === 'loading'"
       id="main-content"
@@ -381,6 +388,7 @@ onBeforeUnmount(() => {
     <main
       v-else-if="session"
       id="main-content"
+      ref="mainContent"
       class="cabinet workspace"
       tabindex="-1"
     >

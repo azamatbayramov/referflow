@@ -91,6 +91,10 @@ const draft = ref<Input>(empty())
 const clientQuery = ref(''),
   clients = ref<Client[]>([]),
   clientLoading = ref(false)
+const referrer = ref<Client | null>(null)
+const clientSearched = ref(false)
+const clientHasMore = ref(false)
+const clientError = ref('')
 const frozen = ref<Input | null>(null)
 let key = crypto.randomUUID()
 let alive = true
@@ -150,9 +154,17 @@ async function api(
   }
   return response.json()
 }
-function clearTemplateFilter() {
-  templateId.value = ''
+function clearFilter(filter: 'state' | 'usage' | 'template' | 'all') {
+  if (filter === 'state' || filter === 'all') state.value = 'all'
+  if (filter === 'usage' || filter === 'all') usage.value = 'all'
+  if (filter === 'template' || filter === 'all') templateId.value = ''
   void load()
+}
+function detachTemplate() {
+  if (busy.value || frozen.value) return
+  draft.value.template_id = null
+  error.value = ''
+  notice.value = 'Связь с шаблоном снята. Условия черновика сохранены.'
 }
 async function load(reset = true) {
   listController?.abort()
@@ -219,6 +231,10 @@ async function create(terms?: IssuanceTerms) {
   notice.value = ''
   clients.value = []
   clientQuery.value = ''
+  referrer.value = null
+  clientSearched.value = false
+  clientHasMore.value = false
+  clientError.value = ''
   await focusEditor()
   void loadSuggestions()
   return true
@@ -292,12 +308,14 @@ async function open(c: Coupon) {
   }
 }
 async function findClients() {
+  if (busy.value || frozen.value) return
   clientController?.abort()
   const controller = new AbortController()
   clientController = controller
-  draft.value.referrer_client_id = null
+  clients.value = []
+  clientSearched.value = false
+  clientError.value = ''
   clientLoading.value = true
-  error.value = ''
   try {
     const page = await api(
       '/clients/search',
@@ -308,14 +326,45 @@ async function findClients() {
       'POST',
       controller.signal,
     )
-    if (alive && !controller.signal.aborted) clients.value = page.items
+    if (alive && !controller.signal.aborted) {
+      clients.value = page.items
+      clientHasMore.value = page.has_more
+      clientSearched.value = true
+    }
   } catch (e) {
     if (alive && !controller.signal.aborted)
-      error.value = e instanceof Error ? e.message : 'Не удалось найти клиента.'
+      clientError.value =
+        e instanceof Error ? e.message : 'Не удалось найти клиента.'
   } finally {
     if (alive && !controller.signal.aborted) clientLoading.value = false
   }
 }
+function chooseReferrer(client: Client) {
+  if (busy.value || frozen.value) return
+  clientController?.abort()
+  clientLoading.value = false
+  referrer.value = client
+  draft.value.referrer_client_id = client.id
+  clients.value = []
+}
+function clearReferrer() {
+  if (busy.value || frozen.value) return
+  clientController?.abort()
+  clientLoading.value = false
+  referrer.value = null
+  draft.value.referrer_client_id = null
+  clients.value = []
+  clientQuery.value = ''
+  clientSearched.value = false
+  clientError.value = ''
+}
+watch(clientQuery, () => {
+  clientController?.abort()
+  clientLoading.value = false
+  clients.value = []
+  clientSearched.value = false
+  clientError.value = ''
+})
 async function save() {
   if (busy.value || clientLoading.value) return
   busy.value = true
@@ -522,12 +571,6 @@ onBeforeUnmount(() => {
           placeholder="Номер купона"
         /><button class="primary" :disabled="loading">Найти</button>
       </form>
-      <p v-if="templateId" class="source-filter">
-        Купоны из выбранного шаблона
-        <button class="text-button" type="button" @click="clearTemplateFilter">
-          Сбросить
-        </button>
-      </p>
       <details class="coupon-filters">
         <summary>
           Фильтры<span v-if="filterCount"> · {{ filterCount }}</span>
@@ -553,6 +596,48 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </details>
+      <div
+        v-if="filterCount"
+        class="active-filters"
+        aria-label="Активные фильтры"
+      >
+        <button
+          v-if="state !== 'all'"
+          class="filter-chip"
+          type="button"
+          :aria-label="`Убрать фильтр: ${labels[state]}`"
+          @click="clearFilter('state')"
+        >
+          {{ labels[state] }} <span aria-hidden="true">×</span>
+        </button>
+        <button
+          v-if="usage !== 'all'"
+          class="filter-chip"
+          type="button"
+          aria-label="Убрать фильтр применений"
+          @click="clearFilter('usage')"
+        >
+          {{ usage === 'used' ? 'Есть применения' : 'Без применений' }}
+          <span aria-hidden="true">×</span>
+        </button>
+        <button
+          v-if="templateId"
+          class="filter-chip"
+          type="button"
+          aria-label="Убрать фильтр шаблона"
+          @click="clearFilter('template')"
+        >
+          Купоны из выбранного шаблона <span aria-hidden="true">×</span>
+        </button>
+        <button
+          v-if="filterCount > 1"
+          class="text-button"
+          type="button"
+          @click="clearFilter('all')"
+        >
+          Сбросить фильтры
+        </button>
+      </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="loading" role="status" class="muted">Загружаем купоны…</p>
       <LoadFailure
@@ -658,10 +743,23 @@ onBeforeUnmount(() => {
               >
                 Больше шаблонов
               </button>
-              <p v-if="draft.template_id" class="field-help">
-                Условия скопированы из шаблона. Их можно изменить только для
-                этого купона.
-              </p>
+              <div v-if="draft.template_id" class="template-source">
+                <p>
+                  Условия скопированы из шаблона. Изменения касаются только
+                  этого купона.
+                </p>
+                <button
+                  class="text-button"
+                  type="button"
+                  @click="detachTemplate"
+                >
+                  Отвязать шаблон
+                </button>
+                <span
+                  >Условия сохранятся, купон будет выдан без связи с
+                  шаблоном.</span
+                >
+              </div>
             </div>
             <CouponTermsFields v-model="draft" prefix="issue" />
             <details class="coupon-referrer">
@@ -670,28 +768,89 @@ onBeforeUnmount(() => {
                 Клиент, который передаст купон другому человеку. Это не привязка
                 получателя скидки.
               </p>
-              <label for="referrer-search">Найти клиента</label>
-              <div class="search-row">
-                <input
-                  id="referrer-search"
-                  v-model="clientQuery"
-                  maxlength="120"
-                /><button
-                  class="secondary"
+              <div
+                v-if="referrer"
+                class="selected-recipient"
+                aria-label="Кто передаст купон"
+              >
+                <span class="recipient-avatar" aria-hidden="true">{{
+                  referrer.name.slice(0, 1)
+                }}</span>
+                <div>
+                  <strong>{{ referrer.name }}</strong><span class="muted">{{
+                    referrer.phone || 'Телефон не указан'
+                  }}</span>
+                </div>
+                <button
+                  class="text-button"
                   type="button"
-                  :disabled="clientLoading"
-                  @click="findClients"
+                  @click="clearReferrer"
                 >
-                  Искать
+                  Убрать клиента
                 </button>
               </div>
-              <label for="referrer-client">Клиент, которому выдан купон</label
-              ><select id="referrer-client" v-model="draft.referrer_client_id">
-                <option :value="null">Не указан</option>
-                <option v-for="c in clients" :key="c.id" :value="c.id">
-                  {{ c.name }} · {{ c.phone || 'Без телефона' }}
-                </option>
-              </select>
+              <template v-else>
+                <label for="referrer-search">Найти клиента</label>
+                <div class="search-row">
+                  <input
+                    id="referrer-search"
+                    v-model="clientQuery"
+                    maxlength="120"
+                    type="search"
+                    placeholder="Имя или телефон"
+                    autocomplete="off"
+                    @keydown.enter.prevent="findClients"
+                  /><button
+                    class="secondary"
+                    type="button"
+                    :disabled="clientLoading"
+                    @click="findClients"
+                  >
+                    Искать
+                  </button>
+                </div>
+                <p v-if="clientLoading" class="muted" role="status">
+                  Ищем клиентов…
+                </p>
+                <p v-else-if="clientError" class="error" role="alert">
+                  {{ clientError }}
+                </p>
+                <ul
+                  v-else-if="clients.length"
+                  class="recipient-results"
+                  aria-label="Клиенты для передачи купона"
+                >
+                  <li v-for="client in clients" :key="client.id">
+                    <button
+                      type="button"
+                      :aria-label="`Выбрать рекомендателя: ${client.name}`"
+                      @click="chooseReferrer(client)"
+                    >
+                      <span class="recipient-avatar" aria-hidden="true">{{
+                        client.name.slice(0, 1)
+                      }}</span>
+                      <span
+                        ><strong>{{ client.name }}</strong
+                        ><span class="muted">{{
+                          client.phone || 'Телефон не указан'
+                        }}</span></span
+                      >
+                      <span aria-hidden="true">→</span>
+                    </button>
+                  </li>
+                </ul>
+                <p v-else-if="clientSearched" class="field-help">
+                  Клиент не найден. Измените запрос или выдайте купон без
+                  указания рекомендателя.
+                </p>
+                <p v-if="clientHasMore && clients.length" class="field-help">
+                  Показаны первые 50 клиентов. Уточните имя или телефон.
+                </p>
+                <p class="referrer-optional">
+                  Можно оставить без клиента — передача и применение купона
+                  будут доступны.
+                </p>
+              </template>
             </details>
           </fieldset>
           <CouponDraftReview :terms="frozen ?? draft" />
