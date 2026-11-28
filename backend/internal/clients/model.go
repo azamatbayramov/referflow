@@ -12,19 +12,21 @@ import (
 )
 
 var (
-	ErrInvalid  = errors.New("invalid client input")
-	ErrNotFound = errors.New("client not found")
-	ErrConflict = errors.New("client conflict")
+	ErrInvalid    = errors.New("invalid client input")
+	ErrNotFound   = errors.New("client not found")
+	ErrConflict   = errors.New("client conflict")
+	ErrExternalID = errors.New("external id already exists")
 )
 
 type Client struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Phone     string    `json:"phone"`
-	Archived  bool      `json:"archived"`
-	Version   int64     `json:"version"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Phone      string    `json:"phone"`
+	ExternalID string    `json:"external_id"`
+	Archived   bool      `json:"archived"`
+	Version    int64     `json:"version"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 type Event struct {
 	Version    int64     `json:"version"`
@@ -32,10 +34,11 @@ type Event struct {
 	OccurredAt time.Time `json:"occurred_at"`
 }
 type Input struct {
-	Name     string `json:"name"`
-	Phone    string `json:"phone"`
-	Archived bool   `json:"archived"`
-	Version  int64  `json:"version"`
+	Name       string `json:"name"`
+	Phone      string `json:"phone"`
+	ExternalID string `json:"external_id"`
+	Archived   bool   `json:"archived"`
+	Version    int64  `json:"version"`
 }
 type Search struct {
 	Query  string `json:"query"`
@@ -60,11 +63,15 @@ func validText(s string) bool {
 	return true
 }
 func normalize(in Input) (Input, string, error) {
-	if !validText(in.Name) || !validText(in.Phone) {
+	if !validText(in.Name) || !validText(in.Phone) || !validText(in.ExternalID) {
 		return Input{}, "", ErrInvalid
 	}
 	in.Name = strings.Join(strings.Fields(in.Name), " ")
 	in.Phone = strings.TrimSpace(in.Phone)
+	in.ExternalID = strings.TrimSpace(in.ExternalID)
+	if utf8.RuneCountInString(in.ExternalID) > 120 {
+		return Input{}, "", ErrInvalid
+	}
 	if n := utf8.RuneCountInString(in.Name); n < 1 || n > 120 {
 		return Input{}, "", ErrInvalid
 	}
@@ -104,7 +111,12 @@ func validUUID(s string) bool {
 	return err == nil && len(raw) == 16
 }
 func fingerprint(in Input) []byte {
-	data, _ := json.Marshal(struct{ Name, Phone string }{in.Name, in.Phone})
+	var data []byte
+	if in.ExternalID == "" {
+		data, _ = json.Marshal(struct{ Name, Phone string }{in.Name, in.Phone})
+	} else {
+		data, _ = json.Marshal(struct{ Name, Phone, ExternalID string }{in.Name, in.Phone, in.ExternalID})
+	}
 	sum := sha256.Sum256(data)
 	return sum[:]
 }

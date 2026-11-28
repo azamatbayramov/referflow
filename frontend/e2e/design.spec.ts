@@ -134,7 +134,7 @@ test('shared layouts remain usable across cabinet screens and the public coupon'
         ).toBeVisible()
       } else if (section === 'Клиенты') {
         await expect(
-          page.getByRole('button', { name: /Демо клиент с длинным именем/ }),
+          page.getByRole('button', { name: /^Демо клиент с длинным именем/ }),
         ).toBeVisible()
       } else if (section === 'Статистика') {
         await expect(page.locator('.statistic-value')).toHaveCount(6)

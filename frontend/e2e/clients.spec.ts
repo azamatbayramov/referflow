@@ -24,6 +24,102 @@ async function login(page: Page) {
     page.getByRole('heading', { name: 'Карточки клиентов' }),
   ).toBeVisible()
 }
+test('external ID can be corrected after a duplicate', async ({ page }) => {
+  await login(page)
+  await page.getByRole('button', { name: 'Добавить клиента' }).click()
+  await page.getByLabel('Имя / ФИО').fill('Первый клиент')
+  await page.getByLabel('Внешний ID (необязательно)').fill('  CRM-123  ')
+  await page
+    .getByRole('button', { name: 'Сохранить карточку', exact: true })
+    .click()
+  await expect(
+    page.getByRole('region', { name: 'Карточка клиента' }),
+  ).toContainText('CRM-123')
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await page.getByRole('button', { name: 'Добавить клиента' }).click()
+  await page.getByLabel('Имя / ФИО').fill('Второй клиент')
+  const externalID = page.getByLabel('Внешний ID (необязательно)')
+  await externalID.fill('CRM-123')
+  await page
+    .getByRole('button', { name: 'Сохранить карточку', exact: true })
+    .click()
+  await expect(page.getByRole('alert')).toContainText('Этот внешний ID')
+  await expect(externalID).toBeEditable()
+  await externalID.fill('CRM-456')
+  await page
+    .getByRole('button', { name: 'Сохранить карточку', exact: true })
+    .click()
+  await expect(
+    page.getByRole('region', { name: 'Карточка клиента' }),
+  ).toContainText('CRM-456')
+  const card = page.getByRole('region', { name: 'Карточка клиента' })
+  await card.getByRole('button', { name: 'Изменить внешний ID' }).click()
+  await externalID.fill('CRM-123')
+  await card.getByRole('button', { name: 'Сохранить изменение' }).click()
+  await expect(card.getByRole('alert')).toBeVisible()
+  await expect(card.getByRole('alert')).toContainText('Этот внешний ID')
+  await expect(externalID).toHaveValue('CRM-123')
+  await externalID.fill('CRM-789')
+  await card.getByRole('button', { name: 'Сохранить изменение' }).click()
+  await expect(card).toContainText('CRM-789')
+  await expect(card.getByRole('alert')).toHaveCount(0)
+})
+test('archive and restore a client from the list', async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await login(page)
+  const session = await (await context.request.get('/api/auth/session')).json()
+  const headers = {
+    Origin: new URL(baseURL!).origin,
+    'X-CSRF-Token': session.csrf_token,
+    'Idempotency-Key': randomUUID(),
+  }
+  const created = await context.request.post('/api/clients', {
+    headers,
+    data: { name: 'Клиент для архива', external_id: 'CRM-archive' },
+  })
+  expect(created.status()).toBe(201)
+  const client = await created.json()
+  await page.getByRole('button', { name: 'Найти', exact: true }).click()
+  const actions = page.getByRole('button', {
+    name: 'Действия: Клиент для архива',
+  })
+  const changed = await context.request.put(`/api/clients/${client.id}`, {
+    headers,
+    data: {
+      name: client.name,
+      phone: '+79991234567',
+      external_id: client.external_id,
+      archived: false,
+      version: client.version,
+    },
+  })
+  expect(changed.ok()).toBeTruthy()
+  await actions.click()
+  await page.getByRole('button', { name: 'В архив', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('Карточка уже изменена')
+  let detail = await (
+    await context.request.get(`/api/clients/${client.id}`)
+  ).json()
+  expect(detail.client.archived).toBe(false)
+  expect(detail.client.phone).toBe('+79991234567')
+  await page.getByRole('button', { name: 'Найти', exact: true }).click()
+  await actions.click()
+  await page.getByRole('button', { name: 'В архив', exact: true }).click()
+  await expect(actions).toHaveCount(0)
+  detail = await (await context.request.get(`/api/clients/${client.id}`)).json()
+  expect(detail.client.archived).toBe(true)
+  expect(detail.client.external_id).toBe('CRM-archive')
+  await page.getByRole('checkbox', { name: 'Архивированные' }).check()
+  await actions.click()
+  await page.getByRole('button', { name: 'Вернуть из архива' }).click()
+  await expect(page.getByText('Клиент возвращен из архива.')).toBeVisible()
+  detail = await (await context.request.get(`/api/clients/${client.id}`)).json()
+  expect(detail.client.archived).toBe(false)
+  expect(detail.client.external_id).toBe('CRM-archive')
+})
 test('find, create, correct contacts, duplicate warning, archive and restore', async ({
   page,
   context,
@@ -99,7 +195,7 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
   await page.getByLabel('Поиск по имени или телефону').fill('9000000002')
   await page.getByRole('button', { name: 'Найти', exact: true }).click()
-  await page.getByRole('button', { name: /Анна Исправленная.*Открыть/ }).click()
+  await page.getByRole('button', { name: /^Анна Исправленная/ }).click()
   const after = await (await context.request.get(`/api/clients/${id}`)).json()
   expect(after.client.name).toBe('Анна Исправленная')
   expect(after.events.map((e: { action: string }) => e.action)).toEqual([
@@ -124,14 +220,14 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   await expect(archived).not.toBeChecked()
   await page.getByRole('button', { name: 'Найти', exact: true }).click()
   await expect(
-    page.getByRole('button', { name: /Контрольный активный.*Открыть/ }),
+    page.getByRole('button', { name: /^Контрольный активный/ }),
   ).toBeVisible()
   await expect(
     page.getByRole('button', { name: /Анна Исправленная.*В архиве/ }),
   ).not.toBeVisible()
   await archived.check()
   await expect(
-    page.getByRole('button', { name: /Контрольный активный.*Открыть/ }),
+    page.getByRole('button', { name: /^Контрольный активный/ }),
   ).toBeVisible()
   await expect(
     page.getByRole('button', { name: /Анна Исправленная.*В архиве/ }),

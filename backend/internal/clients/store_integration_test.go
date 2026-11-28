@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -105,6 +106,80 @@ func owner(t *testing.T, pool *pgxpool.Pool, login string) (string, string) {
 		t.Fatal(err)
 	}
 	return user.ID, token
+}
+
+func TestExternalIDLifecycle(t *testing.T) {
+	t.Parallel()
+	pool := database(t)
+	for _, tt := range []struct{ name string }{
+		{
+			name: "scoped uniqueness and replay",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			firstOwner, _ := owner(t, pool, "external-owner")
+			secondOwner, _ := owner(t, pool, "external-other")
+			store := Store{Pool: pool}
+			key, err := newUUID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := Input{Name: "Client", ExternalID: "  ID-1  "}
+			client, replay, err := store.Create(ctx, firstOwner, key, input)
+			if err != nil || replay || client.ExternalID != "ID-1" {
+				t.Fatalf("create: client=%+v replay=%v err=%v", client, replay, err)
+			}
+			repeated, replay, err := store.Create(ctx, firstOwner, key, input)
+			if err != nil || !replay || repeated.ID != client.ID {
+				t.Fatalf("replay: client=%+v replay=%v err=%v", repeated, replay, err)
+			}
+			otherKey, err := newUUID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err = store.Create(ctx, firstOwner, otherKey, input); !errors.Is(err, ErrExternalID) {
+				t.Fatalf("duplicate: %v", err)
+			}
+			if _, _, err = store.Create(ctx, secondOwner, otherKey, input); err != nil {
+				t.Fatalf("other owner: %v", err)
+			}
+			lowerKey, err := newUUID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			lower, _, err := store.Create(ctx, firstOwner, lowerKey, Input{Name: "Other", ExternalID: "id-1"})
+			if err != nil {
+				t.Fatalf("case-sensitive ID: %v", err)
+			}
+			if _, err = store.Update(ctx, firstOwner, lower.ID, Input{Name: lower.Name, ExternalID: "ID-1", Version: lower.Version}); !errors.Is(err, ErrExternalID) {
+				t.Fatalf("update duplicate: %v", err)
+			}
+			persisted, _, err := store.Get(ctx, firstOwner, lower.ID)
+			if err != nil || persisted.ExternalID != "id-1" || persisted.Version != lower.Version {
+				t.Fatalf("duplicate update changed card: client=%+v err=%v", persisted, err)
+			}
+			client, err = store.Update(ctx, firstOwner, client.ID, Input{Name: client.Name, ExternalID: client.ExternalID, Archived: true, Version: client.Version})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err = store.Create(ctx, firstOwner, otherKey, input); !errors.Is(err, ErrExternalID) {
+				t.Fatalf("archived duplicate: %v", err)
+			}
+			client, err = store.Update(ctx, firstOwner, client.ID, Input{Name: client.Name, Archived: true, Version: client.Version})
+			if err != nil || client.ExternalID != "" {
+				t.Fatalf("clear: client=%+v err=%v", client, err)
+			}
+			if _, _, err = store.Create(ctx, firstOwner, otherKey, input); err != nil {
+				t.Fatalf("reuse after clearing: %v", err)
+			}
+			repeated, replay, err = store.Create(ctx, firstOwner, key, input)
+			if err != nil || !replay || repeated.ID != client.ID || repeated.ExternalID != "" {
+				t.Fatalf("replay after reuse: client=%+v replay=%v err=%v", repeated, replay, err)
+			}
+		})
+	}
 }
 func TestPostgresClientIsolationIdempotencyAndHistory(t *testing.T) {
 	pool := database(t)

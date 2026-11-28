@@ -86,8 +86,8 @@ func TestPostgresMigrationsAndSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil || count != 7 {
-		t.Fatal("migration applied more than once", err)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil || count != 8 {
+		t.Fatal("unexpected applied migration count", count, err)
 	}
 	store := Store{Pool: pool}
 	password := strings.Repeat("integration-", 3)
