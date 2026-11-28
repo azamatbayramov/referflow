@@ -191,6 +191,25 @@ test('pilot workflow records only coupon uses, counts unique cards and preserves
   })
   expect(unused.status()).toBe(201)
   await statistics(page, [3, 2, 3, 1, 1, 0], /^66,7\s*%$/)
+  const next = page.getByRole('region', {
+    name: 'Посмотрите купоны без применений',
+    exact: true,
+  })
+  await expect(next).toContainText('1 из 3')
+  await next
+    .getByRole('button', {
+      name: 'Разобрать купоны без применений',
+      exact: true,
+    })
+    .click()
+  await expect(
+    page.getByLabel('Применения купона', { exact: true }),
+  ).toHaveValue('unused')
+  await expect(page.locator('.coupon-list > li')).toHaveCount(1)
+  await expect(page.locator('.coupon-list')).toContainText(
+    (await unused.json()).code,
+  )
+  await statistics(page, [3, 2, 3, 1, 1, 0], /^66,7\s*%$/)
   await expect(
     page.getByText(
       'За все время. Только ваши купоны и записанные применения.',
@@ -334,6 +353,7 @@ test('empty and failed statistics preserve owner isolation and require a live se
     'Не удалось обновить статистику. Попробуйте еще раз.',
   )
   await expect(page.getByTestId('stat-issued')).toHaveCount(0)
+  await expect(page.locator('.statistics-next')).toHaveCount(0)
   await page.unroute('**/api/coupons/statistics')
   await page.route('**/api/coupons/statistics', (route) =>
     route.abort('failed'),
