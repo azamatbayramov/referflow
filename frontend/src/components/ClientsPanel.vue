@@ -8,6 +8,7 @@ type Client = {
   id: string
   name: string
   phone: string
+  external_id: string
   archived: boolean
   version: number
   created_at: string
@@ -18,6 +19,7 @@ class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code = '',
   ) {
     super(message)
   }
@@ -36,9 +38,10 @@ const error = ref('')
 const notice = ref('')
 const form = ref(false)
 const selected = ref<Client | null>(null)
-const editingField = ref<'name' | 'phone' | null>(null)
+const editingField = ref<'name' | 'phone' | 'external_id' | null>(null)
 const name = ref('')
 const phone = ref('')
+const externalID = ref('')
 const busy = ref(false)
 const matches = ref<Client[]>([])
 const duplicatesChecked = ref(false)
@@ -50,7 +53,7 @@ const historyRevision = ref(0)
 const editor = ref<HTMLElement | null>(null)
 const editorTitle = ref<HTMLElement | null>(null)
 let creationKey = crypto.randomUUID()
-const frozenCreate = ref<{ name: string; phone: string }>()
+const frozenCreate = ref<{ name: string; phone: string; external_id: string }>()
 const historyPending = ref(false)
 const listTitle = ref<HTMLElement | null>(null)
 let listScroll = 0
@@ -96,15 +99,26 @@ async function api(
     emit('expired')
     throw new Error('Сеанс завершен. Войдите снова.')
   }
+  if (response.status === 409) {
+    const body = await response.json()
+    if (body.status === 'external_id_conflict')
+      throw new ApiError(
+        'Этот внешний ID уже указан у другого клиента, включая архив.',
+        409,
+        'external_id_conflict',
+      )
+    throw new ApiError(
+      'Карточка уже изменена. Откройте ее заново и повторите правку.',
+      409,
+    )
+  }
   if (!response.ok)
     throw new ApiError(
-      response.status === 409
-        ? 'Карточка уже изменена. Откройте ее заново и повторите правку.'
-        : response.status === 400
-          ? 'Проверьте имя и телефон: номер должен содержать 7–15 цифр.'
-          : response.status === 404
-            ? 'Карточка недоступна. Обновите список.'
-            : 'Не удалось выполнить действие. Попробуйте снова.',
+      response.status === 400
+        ? 'Проверьте имя и телефон: номер должен содержать 7–15 цифр.'
+        : response.status === 404
+          ? 'Карточка недоступна. Обновите список.'
+          : 'Не удалось выполнить действие. Попробуйте снова.',
       response.status,
     )
   return response.json()
@@ -150,6 +164,7 @@ function resetForm() {
   editingField.value = null
   name.value = ''
   phone.value = ''
+  externalID.value = ''
   events.value = []
   frozenCreate.value = undefined
   creationKey = crypto.randomUUID()
@@ -183,6 +198,7 @@ async function open(client: Client) {
     editingField.value = null
     name.value = detail.client.name
     phone.value = detail.client.phone
+    externalID.value = detail.client.external_id
     events.value = detail.events
     historyRevision.value++
     matches.value = []
@@ -199,11 +215,12 @@ async function open(client: Client) {
     if (alive) busy.value = false
   }
 }
-async function editField(field: 'name' | 'phone') {
+async function editField(field: 'name' | 'phone' | 'external_id') {
   if (!selected.value || busy.value || historyPending.value) return
   clearDuplicates()
   name.value = selected.value.name
   phone.value = selected.value.phone
+  externalID.value = selected.value.external_id
   editingField.value = field
   error.value = ''
   notice.value = ''
@@ -315,13 +332,18 @@ async function save() {
         {
           name: name.value,
           phone: phone.value,
+          external_id: externalID.value,
           archived: selected.value.archived,
           version: selected.value.version,
         },
         'PUT',
       )
     else {
-      frozenCreate.value ??= { name: name.value, phone: phone.value }
+      frozenCreate.value ??= {
+        name: name.value,
+        phone: phone.value,
+        external_id: externalID.value,
+      }
       client = await api('', frozenCreate.value)
     }
     if (!alive) return
@@ -333,7 +355,11 @@ async function save() {
     await open(client)
     notice.value = 'Карточка сохранена.'
   } catch (e) {
-    if (e instanceof ApiError && e.status === 400 && !selected.value) {
+    if (
+      e instanceof ApiError &&
+      (e.status === 400 || e.code === 'external_id_conflict') &&
+      !selected.value
+    ) {
       frozenCreate.value = undefined
       creationKey = crypto.randomUUID()
     }
@@ -360,6 +386,7 @@ async function archive() {
       {
         name: selected.value.name,
         phone: selected.value.phone,
+        external_id: selected.value.external_id,
         archived: !selected.value.archived,
         version: selected.value.version,
       },
@@ -518,13 +545,26 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="selected?.archived" class="muted">Карточка в архиве.</p>
         <dl v-if="selected" class="client-profile">
-          <div v-for="field in ['name', 'phone'] as const" :key="field">
+          <div
+            v-for="field in ['name', 'phone', 'external_id'] as const"
+            :key="field"
+          >
             <dt>
               <label v-if="editingField === field" :for="`client-${field}`">
-                {{ field === 'name' ? 'Имя / ФИО' : 'Телефон (необязательно)' }}
+                {{
+                  field === 'name'
+                    ? 'Имя / ФИО'
+                    : field === 'phone'
+                      ? 'Телефон (необязательно)'
+                      : 'Внешний ID (необязательно)'
+                }}
               </label>
               <template v-else>{{
-                field === 'name' ? 'Имя / ФИО' : 'Телефон'
+                field === 'name'
+                  ? 'Имя / ФИО'
+                  : field === 'phone'
+                    ? 'Телефон'
+                    : 'Внешний ID'
               }}</template>
             </dt>
             <dd :class="{ 'is-editing': editingField === field }">
@@ -540,7 +580,7 @@ onBeforeUnmount(() => {
                   :disabled="busy || historyPending"
                   @input="changed"
                 />
-                <template v-else>
+                <template v-else-if="field === 'phone'">
                   <input
                     id="client-phone"
                     v-model="phone"
@@ -556,6 +596,15 @@ onBeforeUnmount(() => {
                     От 7 до 15 цифр. Общий номер у родственников допустим.
                   </p>
                 </template>
+                <input
+                  v-else
+                  id="client-external_id"
+                  v-model="externalID"
+                  form="client-edit-form"
+                  maxlength="120"
+                  autocomplete="off"
+                  :disabled="busy || historyPending"
+                />
                 <div class="client-inline-actions">
                   <button
                     class="primary"
@@ -575,13 +624,20 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
               </template>
-              <span v-else>{{ selected[field] || 'Телефон не указан' }}</span>
+              <span v-else>{{
+                selected[field] ||
+                (field === 'phone' ? 'Телефон не указан' : 'Не указан')
+              }}</span>
               <button
                 v-if="editingField !== field"
                 class="field-edit-button"
                 type="button"
                 :aria-label="
-                  field === 'name' ? 'Изменить имя' : 'Изменить телефон'
+                  field === 'name'
+                    ? 'Изменить имя'
+                    : field === 'phone'
+                      ? 'Изменить телефон'
+                      : 'Изменить внешний ID'
                 "
                 :disabled="busy || historyPending || !!editingField"
                 @click="editField(field)"
@@ -639,6 +695,16 @@ onBeforeUnmount(() => {
             <p id="phone-help" class="field-help">
               От 7 до 15 цифр. Общий номер у родственников допустим.
             </p>
+          </template>
+          <template v-if="!selected">
+            <label for="client-external_id">Внешний ID (необязательно)</label>
+            <input
+              id="client-external_id"
+              v-model="externalID"
+              maxlength="120"
+              autocomplete="off"
+              :disabled="busy || !!frozenCreate || historyPending"
+            />
           </template>
           <p v-if="duplicatePending" class="muted" role="status">
             Проверяем похожие карточки…

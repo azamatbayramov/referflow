@@ -47,3 +47,7 @@ See [redemptions](../../docs/redemptions.md).
 mutation keys with optimistic versions. It does not change issued coupons or old
 migrations. Preserve both added tables on application rollback. See
 [coupon templates](../../docs/coupon-templates.md).
+
+`008_client_external_id.sql` adds an optional external identifier to client cards
+and enforces uniqueness per specialist for nonempty values, including archived
+cards. Older application versions do not preserve the field when updating cards.

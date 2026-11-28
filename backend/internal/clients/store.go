@@ -10,16 +10,17 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type Store struct{ Pool *pgxpool.Pool }
 
-const columns = `id::text,name,phone,archived,version,created_at,updated_at`
+const columns = `id::text,name,phone,external_id,archived,version,created_at,updated_at`
 
 func scan(row pgx.Row) (Client, error) {
 	var c Client
-	err := row.Scan(&c.ID, &c.Name, &c.Phone, &c.Archived, &c.Version, &c.CreatedAt, &c.UpdatedAt)
+	err := row.Scan(&c.ID, &c.Name, &c.Phone, &c.ExternalID, &c.Archived, &c.Version, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -40,8 +41,8 @@ func (s Store) Create(ctx context.Context, owner, key string, in Input) (Client,
 		return Client{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	c, err := scan(tx.QueryRow(ctx, `INSERT INTO clients(id,specialist_id,name,name_search,phone,phone_digits,creation_key,creation_hash)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(specialist_id,creation_key) DO NOTHING RETURNING `+columns, id, owner, in.Name, searchText(in.Name), in.Phone, digits, key, hash))
+	c, err := scan(tx.QueryRow(ctx, `INSERT INTO clients(id,specialist_id,name,name_search,phone,phone_digits,creation_key,creation_hash,external_id)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(specialist_id,creation_key) DO NOTHING RETURNING `+columns, id, owner, in.Name, searchText(in.Name), in.Phone, digits, key, hash, in.ExternalID))
 	replay := errors.Is(err, ErrNotFound)
 	if replay {
 		var oldHash []byte
@@ -56,7 +57,7 @@ func (s Store) Create(ctx context.Context, owner, key string, in Input) (Client,
 		_, err = tx.Exec(ctx, `INSERT INTO client_events(client_id,version,specialist_id,action) VALUES($1,1,$2,'created')`, c.ID, owner)
 	}
 	if err != nil {
-		return Client{}, false, err
+		return Client{}, false, externalIDError(err)
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return Client{}, false, err
@@ -147,13 +148,13 @@ func (s Store) Update(ctx context.Context, owner, id string, in Input) (Client, 
 	if old.Version != in.Version {
 		return Client{}, ErrConflict
 	}
-	if old.Name == in.Name && old.Phone == in.Phone && old.Archived == in.Archived {
+	if old.Name == in.Name && old.Phone == in.Phone && old.ExternalID == in.ExternalID && old.Archived == in.Archived {
 		return old, nil
 	}
-	c, err := scan(tx.QueryRow(ctx, `UPDATE clients SET name=$3,name_search=$4,phone=$5,phone_digits=$6,archived=$7,version=version+1,updated_at=now()
- WHERE specialist_id=$1 AND id=$2 RETURNING `+columns, owner, id, in.Name, searchText(in.Name), in.Phone, digits, in.Archived))
+	c, err := scan(tx.QueryRow(ctx, `UPDATE clients SET name=$3,name_search=$4,phone=$5,phone_digits=$6,archived=$7,external_id=$8,version=version+1,updated_at=now()
+ WHERE specialist_id=$1 AND id=$2 RETURNING `+columns, owner, id, in.Name, searchText(in.Name), in.Phone, digits, in.Archived, in.ExternalID))
 	if err != nil {
-		return Client{}, err
+		return Client{}, externalIDError(err)
 	}
 	action := "updated"
 	if old.Archived != c.Archived {
@@ -170,6 +171,13 @@ func (s Store) Update(ctx context.Context, owner, id string, in Input) (Client, 
 		return Client{}, err
 	}
 	return c, nil
+}
+func externalIDError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "clients_owner_external_id_idx" {
+		return ErrExternalID
+	}
+	return err
 }
 func newUUID() (string, error) {
 	var b [16]byte

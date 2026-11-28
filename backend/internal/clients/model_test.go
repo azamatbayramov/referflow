@@ -25,3 +25,48 @@ func TestClientValidationAndSearch(t *testing.T) {
 		t.Fatal("invalid UUID validation")
 	}
 }
+
+func TestNormalizeExternalID(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		input   string
+		want    string
+		wantErr bool
+	}{
+		{
+			name:  "empty",
+			input: "  ",
+			want:  "",
+		},
+		{
+			name:  "trims and preserves case",
+			input: "  Ab-12  ",
+			want:  "Ab-12",
+		},
+		{
+			name:  "accepts 120 characters",
+			input: strings.Repeat("я", 120),
+			want:  strings.Repeat("я", 120),
+		},
+		{
+			name:    "rejects 121 characters",
+			input:   strings.Repeat("я", 121),
+			wantErr: true,
+		},
+		{
+			name:    "rejects control characters",
+			input:   "abc\n",
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, _, err := normalize(Input{Name: "Client", ExternalID: tt.input})
+			if (err != nil) != tt.wantErr || (!tt.wantErr && got.ExternalID != tt.want) {
+				t.Fatalf("external ID = %q, error = %v", got.ExternalID, err)
+			}
+		})
+	}
+}

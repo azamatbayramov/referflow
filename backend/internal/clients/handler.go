@@ -28,15 +28,16 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var in struct {
-			Name  string `json:"name"`
-			Phone string `json:"phone"`
+			Name       string `json:"name"`
+			Phone      string `json:"phone"`
+			ExternalID string `json:"external_id"`
 		}
 		if !decode(w, r, &in) {
 			return
 		}
 		var c Client
 		var replay bool
-		c, replay, err = h.Store.Create(r.Context(), user.ID, r.Header.Get("Idempotency-Key"), Input{Name: in.Name, Phone: in.Phone})
+		c, replay, err = h.Store.Create(r.Context(), user.ID, r.Header.Get("Idempotency-Key"), Input{Name: in.Name, Phone: in.Phone, ExternalID: in.ExternalID})
 		result = c
 		if !replay {
 			code = 201
@@ -62,10 +63,11 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}{c, events}
 		} else if r.Method == "PUT" {
 			var in struct {
-				Name     *string `json:"name"`
-				Phone    *string `json:"phone"`
-				Archived *bool   `json:"archived"`
-				Version  *int64  `json:"version"`
+				Name       *string `json:"name"`
+				Phone      *string `json:"phone"`
+				ExternalID string  `json:"external_id"`
+				Archived   *bool   `json:"archived"`
+				Version    *int64  `json:"version"`
 			}
 			if !decode(w, r, &in) {
 				return
@@ -74,7 +76,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				reply(w, 400, map[string]string{"status": "invalid_request"})
 				return
 			}
-			result, err = h.Store.Update(r.Context(), user.ID, id, Input{Name: *in.Name, Phone: *in.Phone, Archived: *in.Archived, Version: *in.Version})
+			result, err = h.Store.Update(r.Context(), user.ID, id, Input{Name: *in.Name, Phone: *in.Phone, ExternalID: in.ExternalID, Archived: *in.Archived, Version: *in.Version})
 		} else {
 			w.Header().Set("Allow", "GET, PUT")
 			reply(w, 405, map[string]string{"status": "method_not_allowed"})
@@ -94,6 +96,9 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrNotFound):
 			status = "not_found"
 			code = 404
+		case errors.Is(err, ErrExternalID):
+			status = "external_id_conflict"
+			code = 409
 		case errors.Is(err, ErrConflict):
 			status = "conflict"
 			code = 409

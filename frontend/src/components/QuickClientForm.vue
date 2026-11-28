@@ -13,11 +13,14 @@ const nameInput = ref<HTMLInputElement | null>(null)
 const prefix = useId(),
   name = ref(''),
   phone = ref(''),
+  externalID = ref(''),
   busy = ref(false),
   error = ref(''),
   matches = ref<Client[]>([]),
   acknowledge = ref(false)
-const frozen = ref<{ name: string; phone: string } | null>(null)
+const frozen = ref<{ name: string; phone: string; external_id: string } | null>(
+  null,
+)
 let key = crypto.randomUUID(),
   alive = true
 let controller: AbortController | undefined
@@ -75,7 +78,11 @@ async function save() {
         error.value = 'Проверьте похожие карточки ниже.'
         return
       }
-      frozen.value = { name: name.value, phone: phone.value }
+      frozen.value = {
+        name: name.value,
+        phone: phone.value,
+        external_id: externalID.value,
+      }
     }
     const response = await request('', frozen.value, signal)
     if (response.status === 400) {
@@ -84,6 +91,16 @@ async function save() {
       throw new ClientFormError(
         'Проверьте имя и телефон: номер должен содержать 7–15 цифр.',
       )
+    }
+    if (response.status === 409) {
+      const body = (await response.json()) as { status?: string }
+      if (body.status === 'external_id_conflict') {
+        frozen.value = null
+        key = crypto.randomUUID()
+        throw new ClientFormError(
+          'Этот внешний ID уже используется в другой карточке.',
+        )
+      }
     }
     if (!response.ok)
       throw new ClientFormError(
@@ -116,7 +133,9 @@ onBeforeUnmount(() => {
 <template>
   <section class="quick-client" aria-label="Новый получатель скидки">
     <h4>Добавить клиента</h4>
-    <p class="field-help">Имя обязательно. Телефон можно оставить пустым.</p>
+    <p class="field-help">
+      Имя обязательно. Телефон и внешний ID можно оставить пустыми.
+    </p>
     <form @submit.prevent="save">
       <fieldset :disabled="busy || !!frozen">
         <label :for="`${prefix}-name`">Имя / ФИО</label
@@ -133,6 +152,13 @@ onBeforeUnmount(() => {
           v-model="phone"
           type="tel"
           maxlength="40"
+          autocomplete="off"
+        />
+        <label :for="`${prefix}-external-id`">Внешний ID (необязательно)</label>
+        <input
+          :id="`${prefix}-external-id`"
+          v-model="externalID"
+          maxlength="120"
           autocomplete="off"
         />
       </fieldset>

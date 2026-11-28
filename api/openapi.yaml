@@ -212,6 +212,11 @@ paths:
                   maxLength: 40
                   default: ''
                   description: 'Optional. When nonempty: 7–15 digits with initial +, spaces, parentheses or hyphens.'
+                external_id: &clientExternalID
+                  type: string
+                  maxLength: 120
+                  default: ''
+                  description: Optional, trimmed and case-sensitive; nonempty values are unique per specialist, including archived cards.
       responses:
         '201':
           description: Created
@@ -246,7 +251,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
         '409': &id011
-          description: Idempotency payload mismatch or stale client version
+          description: Idempotency payload mismatch, stale client version, or external_id_conflict when the external ID is already in use.
           content:
             application/json:
               schema:
@@ -376,6 +381,7 @@ paths:
               properties:
                 name: *id013
                 phone: *id014
+                external_id: *clientExternalID
                 archived:
                   type: boolean
                 version:
@@ -1804,6 +1810,7 @@ components:
       - id
       - name
       - phone
+      - external_id
       - archived
       - version
       - created_at
@@ -1821,6 +1828,7 @@ components:
           maxLength: 40
           default: ''
           description: 'Optional. When nonempty: 7–15 digits with initial +, spaces, parentheses or hyphens.'
+        external_id: *clientExternalID
         archived:
           type: boolean
         version:

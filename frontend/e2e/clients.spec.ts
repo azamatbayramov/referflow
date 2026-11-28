@@ -24,6 +24,35 @@ async function login(page: Page) {
     page.getByRole('heading', { name: 'Карточки клиентов' }),
   ).toBeVisible()
 }
+test('external ID can be corrected after a duplicate', async ({ page }) => {
+  await login(page)
+  await page.getByRole('button', { name: 'Добавить клиента' }).click()
+  await page.getByLabel('Имя / ФИО').fill('Первый клиент')
+  await page.getByLabel('Внешний ID (необязательно)').fill('  CRM-123  ')
+  await page
+    .getByRole('button', { name: 'Сохранить карточку', exact: true })
+    .click()
+  await expect(
+    page.getByRole('region', { name: 'Карточка клиента' }),
+  ).toContainText('CRM-123')
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await page.getByRole('button', { name: 'Добавить клиента' }).click()
+  await page.getByLabel('Имя / ФИО').fill('Второй клиент')
+  const externalID = page.getByLabel('Внешний ID (необязательно)')
+  await externalID.fill('CRM-123')
+  await page
+    .getByRole('button', { name: 'Сохранить карточку', exact: true })
+    .click()
+  await expect(page.getByRole('alert')).toContainText('Этот внешний ID')
+  await expect(externalID).toBeEditable()
+  await externalID.fill('CRM-456')
+  await page
+    .getByRole('button', { name: 'Сохранить карточку', exact: true })
+    .click()
+  await expect(
+    page.getByRole('region', { name: 'Карточка клиента' }),
+  ).toContainText('CRM-456')
+})
 test('find, create, correct contacts, duplicate warning, archive and restore', async ({
   page,
   context,
