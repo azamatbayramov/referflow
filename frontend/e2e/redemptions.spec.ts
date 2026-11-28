@@ -71,6 +71,197 @@ async function setup(
 const single = 'Подтверждаю: на этот фактический прием применяется один купон'
 const first =
   'Подтверждаю: это первое посещение этого специалиста с учетом прежних приемов'
+test('validates the complete coupon number before searching', async ({
+  page,
+}) => {
+  const login = `lookup-${randomBytes(8).toString('hex')}`
+  const password = randomBytes(12).toString('base64url')
+  manage(
+    [
+      'create-user',
+      '--login',
+      login,
+      '--name',
+      'Тестовый специалист',
+      '--password-stdin',
+    ],
+    password,
+  )
+  await page.goto('/')
+  await page.getByLabel('Логин', { exact: true }).fill(login)
+  await page.getByLabel('Пароль', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+  await page.getByRole('button', { name: 'Применить', exact: true }).click()
+
+  const input = page.getByLabel('Номер купона для применения')
+  const submit = page.getByRole('button', { name: 'Проверить купон' })
+  await expect(input).toHaveAccessibleDescription(/От 1 до 6 цифр/)
+  const searches: string[] = []
+  await page.route('**/api/coupons/search', async (route) => {
+    searches.push(route.request().postDataJSON().code)
+    await route.fulfill({ json: { items: [] } })
+  })
+
+  for (const invalid of [
+    '',
+    ' - ',
+    '1234567',
+    '12a34',
+    '１２',
+    '12\t34',
+    '1'.padEnd(21, '-'),
+  ]) {
+    await input.fill(invalid)
+    await expect(input).toHaveValue(invalid)
+    await submit.click()
+    await expect(input).toHaveAttribute('aria-invalid', 'true')
+    await expect(input).toHaveAccessibleDescription(
+      /От 1 до 6 цифр.*Введите от 1 до 6 цифр/,
+    )
+    await expect(page.locator('#redeem-code-error')).toContainText(
+      'Введите от 1 до 6 цифр',
+    )
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(
+      page.getByRole('heading', { name: 'Применить купон' }),
+    ).toBeVisible()
+    expect(searches).toEqual([])
+  }
+
+  for (const valid of ['1', ' 12-34 56 ', '1'.padEnd(20, '-')]) {
+    await input.fill(valid)
+    await expect(input).not.toHaveAttribute('aria-invalid', 'true')
+    await expect(input).toHaveAccessibleDescription(/От 1 до 6 цифр/)
+    await expect(page.locator('#redeem-code-error')).toHaveCount(0)
+    await submit.click()
+    await expect(
+      page.getByRole('heading', { name: 'Купон не найден' }),
+    ).toBeVisible()
+    expect(searches.at(-1)).toBe(valid)
+    await page.getByRole('button', { name: 'Проверить другой номер' }).click()
+  }
+  expect(searches).toHaveLength(3)
+})
+test('number errors are separate from network and link errors', async ({
+  page,
+}) => {
+  const login = `lookup-errors-${randomBytes(8).toString('hex')}`
+  const password = randomBytes(12).toString('base64url')
+  manage(
+    [
+      'create-user',
+      '--login',
+      login,
+      '--name',
+      'Тестовый специалист',
+      '--password-stdin',
+    ],
+    password,
+  )
+  await page.goto('/')
+  await page.getByLabel('Логин', { exact: true }).fill(login)
+  await page.getByLabel('Пароль', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+  await page.getByRole('button', { name: 'Применить', exact: true }).click()
+  const input = page.getByLabel('Номер купона для применения')
+  const submit = page.getByRole('button', { name: 'Проверить купон' })
+  await page.route('**/api/coupons/search', (route) => route.abort('failed'))
+  await input.fill('1')
+  await submit.click()
+  const alert = page.getByRole('alert')
+  await expect(alert).toBeVisible()
+  await expect(input).not.toHaveAttribute('aria-invalid', 'true')
+  await input.fill('bad')
+  await submit.click()
+  await expect(input).toHaveAttribute('aria-invalid', 'true')
+  await expect(alert).toBeVisible()
+  await input.fill('2')
+  await expect(input).not.toHaveAttribute('aria-invalid', 'true')
+  await expect(alert).toBeVisible()
+  await input.fill('bad')
+  await submit.click()
+  await page.getByText('Проверить по ссылке на купон').click()
+  await expect(input).not.toHaveAttribute('aria-invalid', 'true')
+  await expect(page.locator('#redeem-code-error')).toHaveCount(0)
+  await page
+    .getByLabel('Публичная ссылка на купон')
+    .fill('https://example.com/c/invalid')
+  await page.getByRole('button', { name: 'Проверить ссылку' }).click()
+  await expect(alert).toContainText('Вставьте полную ссылку')
+  await input.fill('3')
+  await expect(alert).toContainText('Вставьте полную ссылку')
+  await expect(input).not.toHaveAttribute('aria-invalid', 'true')
+})
+test('formatted lookup reaches the server and failed opening of another coupon returns to input', async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  const { coupon, headers } = await setup(page, context, baseURL!, false, null)
+  await page.getByRole('button', { name: '← Назад к условиям' }).click()
+  await page.getByRole('button', { name: '← Изменить номер купона' }).click()
+  await page.getByLabel('Номер купона для применения').fill('bad')
+  await page.getByRole('button', { name: 'Проверить купон' }).click()
+  await expect(page.getByLabel('Номер купона для применения')).toHaveAttribute(
+    'aria-invalid',
+    'true',
+  )
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  await page.getByRole('button', { name: 'Применить этот купон' }).click()
+  await expect(
+    page.getByLabel('Номер купона для применения'),
+  ).not.toHaveAttribute('aria-invalid', 'true')
+  const formatted = ` ${coupon.code.slice(0, 3)}-${coupon.code.slice(3)} `
+  await page.getByLabel('Номер купона для применения').fill(formatted)
+  const search = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/coupons/search') &&
+      response.request().postDataJSON().code === formatted,
+  )
+  await page.getByRole('button', { name: 'Проверить купон' }).click()
+  expect((await search).status()).toBe(200)
+  await expect(
+    page.getByRole('heading', { name: new RegExp(`Купон № ${coupon.code}`) }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Выбрать получателя' }).click()
+
+  const response = await context.request.post('/api/coupons', {
+    headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+    data: {
+      discount_type: 'percent',
+      value: '15',
+      total_limit: null,
+      per_client_limit: 1,
+      first_visit_only: false,
+    },
+  })
+  expect(response.status()).toBe(201)
+  const other = await response.json()
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  await page.getByRole('button', { name: '← Назад к купонам' }).click()
+  await page.getByLabel('Номер купона', { exact: true }).fill(other.code)
+  await page.getByRole('button', { name: 'Найти', exact: true }).click()
+  await page
+    .getByRole('button', { name: new RegExp(`№ ${other.code}.*Открыть`) })
+    .click()
+  let attempts = 0
+  await page.route('**/api/coupons/search', async (route) => {
+    attempts++
+    await route.abort('failed')
+  })
+  await page.getByRole('button', { name: 'Применить этот купон' }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Применить купон' }),
+  ).toBeVisible()
+  await expect(page.getByLabel('Номер купона для применения')).toHaveValue(
+    other.code,
+  )
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Получатель и подтверждение' }),
+  ).not.toBeVisible()
+  expect(attempts).toBe(1)
+})
 test('confirm manually, apply, cancel, replace and retain client/coupon audit after revocation', async ({
   page,
   context,

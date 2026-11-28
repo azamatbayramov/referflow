@@ -455,10 +455,185 @@ test('stale archive actions require refresh and issuance rechecks archived templ
     .getByRole('button', { name: 'Выдать по шаблону', exact: true })
     .click()
   await expect(page.getByRole('alert')).toHaveText(
-    'Шаблон в архиве. Восстановите его перед выдачей.',
+    'Шаблон уже в архиве. Выберите другой.',
   )
   const issued = await (
     await context.request.post('/api/coupons/search', { headers, data: {} })
   ).json()
   expect(issued.items).toHaveLength(0)
+})
+
+test('template selection protects an edited draft across both entry points', async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  const headers = await setup(page, context, baseURL!)
+  const response = await context.request.post('/api/coupons/templates', {
+    headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+    data: { name: 'Защита черновика', discount_type: 'percent', value: '25' },
+  })
+  const t = await response.json()
+  await page.getByLabel('Название шаблона', { exact: true }).fill('Защита')
+  await expect(
+    page.getByText('Защита черновика', { exact: true }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  await page.getByRole('button', { name: 'Выдать купон', exact: true }).click()
+  await page.getByLabel('Скидка, %', { exact: true }).fill('17')
+  await page.locator('.coupon-referrer summary').click()
+  await page
+    .getByLabel('Найти клиента', { exact: true })
+    .fill('Искусственный поиск')
+  await page.getByRole('button', { name: /Защита черновика ·/ }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Заменить условия черновика?' }),
+  ).toBeFocused()
+  await page.getByRole('button', { name: 'Отмена', exact: true }).click()
+  await expect(page.getByLabel('Скидка, %', { exact: true })).toHaveValue('17')
+  await expect(page.getByLabel('Найти клиента', { exact: true })).toHaveValue(
+    'Искусственный поиск',
+  )
+  await page.getByRole('button', { name: 'Больше шаблонов' }).click()
+  await page
+    .getByRole('button', { name: 'Выдать по шаблону', exact: true })
+    .click()
+  await expect(
+    page.getByRole('heading', { name: 'Заменить условия черновика?' }),
+  ).toBeFocused()
+  await page.getByRole('button', { name: 'Заменить условия' }).click()
+  await expect(page.getByLabel('Скидка, %', { exact: true })).toHaveValue(
+    '25.00',
+  )
+  await expect(page.getByLabel('Найти клиента', { exact: true })).toHaveValue(
+    'Искусственный поиск',
+  )
+  await page.getByLabel('Скидка, %', { exact: true }).fill('19')
+  await page.getByRole('button', { name: /Защита черновика ·/ }).click()
+  await expect(
+    page.getByRole('heading', { name: 'Заменить условия черновика?' }),
+  ).toBeVisible()
+  expect(
+    (
+      await context.request.put(`/api/coupons/templates/${t.id}`, {
+        headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+        data: {
+          name: t.name,
+          discount_type: t.discount_type,
+          value: t.value,
+          restrictions: t.restrictions,
+          total_limit: t.total_limit,
+          per_client_limit: t.per_client_limit,
+          first_visit_only: t.first_visit_only,
+          expires_on: t.expires_on,
+          archived: true,
+          version: t.version,
+        },
+      })
+    ).status(),
+  ).toBe(200)
+  await page.getByRole('button', { name: 'Заменить условия' }).click()
+  await expect(page.getByRole('alert')).toHaveText(
+    'Шаблон уже в архиве. Выберите другой.',
+  )
+  await expect(page.getByLabel('Скидка, %', { exact: true })).toHaveValue('19')
+  await expect(page.getByLabel('Найти клиента', { exact: true })).toHaveValue(
+    'Искусственный поиск',
+  )
+})
+
+test('late template read failure does not alter a draft after navigation', async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  const headers = await setup(page, context, baseURL!)
+  const response = await context.request.post('/api/coupons/templates', {
+    headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+    data: { name: 'Задержанный шаблон', discount_type: 'percent', value: '25' },
+  })
+  const template = await response.json()
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  await page.getByRole('button', { name: 'Выдать купон', exact: true }).click()
+  await page.getByLabel('Скидка, %', { exact: true }).fill('17')
+  const suggestion = page.getByRole('button', { name: /Задержанный шаблон ·/ })
+  await expect(suggestion).toBeVisible()
+
+  let release!: () => void
+  let started!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const requestStarted = new Promise<void>((resolve) => (started = resolve))
+  await page.route(`**/api/coupons/templates/${template.id}`, async (route) => {
+    started()
+    await gate
+    await route.fulfill({ status: 503, body: '{}' })
+  })
+  await suggestion.click()
+  await requestStarted
+  await page.getByRole('button', { name: 'Шаблоны', exact: true }).click()
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  release()
+  await expect(suggestion).toBeEnabled()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByLabel('Скидка, %', { exact: true })).toHaveValue('17')
+})
+
+test('template replacement preserves selected referrer in issuance', async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  const headers = await setup(page, context, baseURL!)
+  const templateResponse = await context.request.post(
+    '/api/coupons/templates',
+    {
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      data: {
+        name: 'Условия для клиента',
+        discount_type: 'percent',
+        value: '25',
+      },
+    },
+  )
+  expect(templateResponse.status()).toBe(201)
+  const template = await templateResponse.json()
+  const clientResponse = await context.request.post('/api/clients', {
+    headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+    data: { name: 'Тестовый рекомендатель' },
+  })
+  expect(clientResponse.status()).toBe(201)
+  const client = await clientResponse.json()
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  await page.getByRole('button', { name: 'Выдать купон', exact: true }).click()
+  await page.getByLabel('Скидка, %', { exact: true }).fill('17')
+  await page.locator('.coupon-referrer summary').click()
+  await page.getByLabel('Найти клиента', { exact: true }).fill(client.name)
+  await page.getByRole('button', { name: 'Искать', exact: true }).click()
+  await page
+    .getByRole('button', {
+      name: `Выбрать рекомендателя: ${client.name}`,
+      exact: true,
+    })
+    .click()
+  await page.getByRole('button', { name: 'Больше шаблонов' }).click()
+  await page
+    .getByRole('button', { name: 'Выдать по шаблону', exact: true })
+    .click()
+  await page.getByRole('button', { name: 'Заменить условия' }).click()
+  await expect(
+    page.getByLabel('Кто передаст купон', { exact: true }),
+  ).toContainText(client.name)
+  await expect(page.getByLabel('Скидка, %', { exact: true })).toHaveValue(
+    '25.00',
+  )
+  const issuance = page.waitForRequest(
+    (request) =>
+      request.url().endsWith('/api/coupons') && request.method() === 'POST',
+  )
+  await page.getByRole('button', { name: 'Выдать купон', exact: true }).click()
+  const body = (await issuance).postDataJSON()
+  expect(body.referrer_client_id).toBe(client.id)
+  expect(body.template_id).toBe(template.id)
+  expect(body.value).toBe('25.00')
+  await expect(page.getByText('Купон выдан.', { exact: true })).toBeVisible()
 })

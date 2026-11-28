@@ -8,13 +8,12 @@ import {
   copyTerms,
   emptyTerms,
   type CouponTerms,
-  type IssuanceTerms,
   type CouponTemplate,
 } from '../coupon-terms'
 const props = defineProps<{ csrfToken: string; active: boolean }>()
 const emit = defineEmits<{
   expired: []
-  issue: [terms: IssuanceTerms, complete: (opened: boolean) => void]
+  issue: [id: string, complete: (blocked: boolean) => void]
   coupons: [templateId: string, complete: (opened: boolean) => void]
 }>()
 type Draft = CouponTerms & { name: string; version: number; archived: boolean }
@@ -239,25 +238,11 @@ function close() {
 }
 async function issue(id: string) {
   if (busy.value || frozen.value) return
-  busy.value = true
   error.value = notice.value = ''
-  try {
-    const t = (await api(`/${id}`, 'GET')) as CouponTemplate
-    if (!alive) return
-    if (t.archived) {
-      error.value = 'Шаблон в архиве. Восстановите его перед выдачей.'
-      await load()
-      return
-    }
-    emit('issue', { ...copyTerms(t), template_id: t.id }, (opened) => {
-      if (alive && !opened)
-        error.value = 'Сначала завершите отправку в открытом купоне.'
-    })
-  } catch (e) {
-    if (alive) error.value = message(e)
-  } finally {
-    if (alive) busy.value = false
-  }
+  emit('issue', id, (blocked) => {
+    if (alive && blocked && props.active)
+      error.value = 'Сначала завершите отправку в открытом купоне.'
+  })
 }
 function createdCoupons(id: string) {
   menu.value = ''

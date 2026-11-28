@@ -222,3 +222,298 @@ test('retry after lost create response keeps one card without a phone', async ({
   expect(result.items).toHaveLength(1)
   expect(result.items[0].phone).toBe('')
 })
+
+test('duplicate checks hide stale matches and ignore cancelled responses', async ({
+  page,
+}) => {
+  await login(page)
+  const match = (id: string, name: string) => ({
+    id,
+    name,
+    phone: '',
+    archived: false,
+    version: 1,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  })
+  let releaseOld!: () => void
+  const oldGate = new Promise<void>((resolve) => {
+    releaseOld = resolve
+  })
+  let oldStarted!: () => void
+  const oldRequest = new Promise<void>((resolve) => {
+    oldStarted = resolve
+  })
+  let oldFinished!: () => void
+  const oldResponse = new Promise<void>((resolve) => {
+    oldFinished = resolve
+  })
+  await page.route('**/api/clients/search', async (route) => {
+    const data = route.request().postDataJSON()
+    if (data.state !== 'all' || !('phone' in data)) return route.continue()
+    if (data.query === 'Старый запрос') {
+      oldStarted()
+      await oldGate
+      await route
+        .fulfill({ json: { items: [match('old', 'Устаревшая карточка')] } })
+        .catch(() => {})
+      oldFinished()
+    } else if (data.query === 'Первый') {
+      await route.fulfill({
+        json: { items: [match('first', 'Первое совпадение')] },
+      })
+    } else {
+      await route.fulfill({ json: { items: [] } })
+    }
+  })
+  await page.getByRole('button', { name: 'Добавить клиента' }).click()
+  const name = page.getByLabel('Имя / ФИО')
+  await name.fill('Первый')
+  await expect(page.getByText('Первое совпадение')).toBeVisible()
+  const confirmation = page.getByRole('checkbox', {
+    name: 'Это отдельный клиент, сохранить карточку',
+  })
+  await confirmation.check()
+  await name.fill('Старый запрос')
+  await expect(page.getByText('Первое совпадение')).not.toBeVisible()
+  await expect(page.getByText('Проверяем похожие карточки…')).toBeVisible()
+  await oldRequest
+  await name.fill('Новый запрос')
+  await expect(page.getByText('Проверяем похожие карточки…')).not.toBeVisible()
+  releaseOld()
+  await oldResponse
+  await expect(page.getByText('Устаревшая карточка')).not.toBeVisible()
+  await name.fill('Первый')
+  await expect(confirmation).not.toBeChecked()
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await expect(page.getByText('Проверяем похожие карточки…')).not.toBeVisible()
+})
+
+test('recheck requires confirmation only for new matches and frozen retry keeps request', async ({
+  page,
+}) => {
+  await login(page)
+  const match = (id: string, name: string) => ({
+    id,
+    name,
+    phone: '',
+    archived: false,
+    version: 1,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  })
+  let searches = 0
+  let creates = 0
+  const requests: { key: string | undefined; body: string | null }[] = []
+  await page.route('**/api/clients/search', async (route) => {
+    const data = route.request().postDataJSON()
+    if (data.state !== 'all' || !('phone' in data)) return route.continue()
+    searches++
+    const items = [match('one', 'Первое совпадение')]
+    if (searches >= 2) items.push(match('two', 'Новое совпадение'))
+    await route.fulfill({ json: { items } })
+  })
+  await page.route('**/api/clients', async (route) => {
+    creates++
+    requests.push({
+      key: route.request().headers()['idempotency-key'],
+      body: route.request().postData(),
+    })
+    if (creates === 1) {
+      await route.fetch()
+      await route.abort('failed')
+    } else await route.continue()
+  })
+  await page.getByRole('button', { name: 'Добавить клиента' }).click()
+  await page.getByLabel('Имя / ФИО').fill('Проверка совпадений')
+  const confirmation = page.getByRole('checkbox', {
+    name: 'Это отдельный клиент, сохранить карточку',
+  })
+  await confirmation.check()
+  await page
+    .getByRole('button', { name: 'Сохранить карточку', exact: true })
+    .click()
+  await expect(page.getByText('Новое совпадение')).toBeVisible()
+  await expect(confirmation).not.toBeChecked()
+  expect(creates).toBe(0)
+  await confirmation.check()
+  await page
+    .getByRole('button', { name: 'Сохранить карточку', exact: true })
+    .click()
+  await expect(
+    page.getByRole('button', { name: 'Повторить сохранение' }),
+  ).toBeVisible()
+  expect(searches).toBe(3)
+  await page.getByRole('button', { name: 'Повторить сохранение' }).click()
+  await expect(
+    page.getByText('Карточка сохранена.', { exact: true }),
+  ).toBeVisible()
+  expect(searches).toBe(3)
+  expect(requests).toHaveLength(2)
+  expect(requests[0].key).toBeTruthy()
+  expect(requests[1]).toEqual(requests[0])
+})
+
+test('duplicate check errors clear on edit and cancellation clears pending state', async ({
+  page,
+}) => {
+  await login(page)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let started!: () => void
+  const requestStarted = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  let finished!: () => void
+  const responseFinished = new Promise<void>((resolve) => {
+    finished = resolve
+  })
+  await page.route('**/api/clients/search', async (route) => {
+    const data = route.request().postDataJSON()
+    if (data.state !== 'all' || !('phone' in data)) return route.continue()
+    if (data.query === 'Ошибка проверки')
+      return route.fulfill({ status: 500, json: {} })
+    if (data.query === 'Ожидание') {
+      started()
+      await gate
+      await route.fulfill({ status: 500, json: {} }).catch(() => {})
+      finished()
+      return
+    }
+    return route.fulfill({ json: { items: [] } })
+  })
+  await page.getByRole('button', { name: 'Добавить клиента' }).click()
+  const name = page.getByLabel('Имя / ФИО')
+  await name.fill('Ошибка проверки')
+  await expect(page.getByRole('alert')).toContainText(
+    'Не удалось проверить похожие карточки',
+  )
+  await name.fill('Ожидание')
+  await expect(page.getByRole('alert')).not.toBeVisible()
+  await expect(page.getByText('Проверяем похожие карточки…')).toBeVisible()
+  await requestStarted
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await page.getByRole('button', { name: 'Добавить клиента' }).click()
+  release()
+  await responseFinished
+  await expect(page.getByText('Проверяем похожие карточки…')).not.toBeVisible()
+  await expect(page.getByRole('alert')).not.toBeVisible()
+})
+
+for (const staleOutcome of ['success', 'error'] as const) {
+  test(`late ${staleOutcome} from a fetch ignoring abort cannot replace current matches`, async ({
+    page,
+  }) => {
+    await login(page)
+    await page.evaluate((outcome) => {
+      const originalFetch = window.fetch.bind(window)
+      let release!: () => void
+      let started!: () => void
+      const startedPromise = new Promise<void>((resolve) => {
+        started = resolve
+      })
+      const staleResponse = new Promise<Response>((resolve) => {
+        release = () =>
+          resolve(
+            outcome === 'success'
+              ? new Response(
+                  JSON.stringify({
+                    items: [
+                      {
+                        id: 'stale',
+                        name: 'Устаревший результат',
+                        phone: '',
+                        archived: false,
+                      },
+                    ],
+                  }),
+                  {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                  },
+                )
+              : new Response('{}', {
+                  status: 500,
+                  headers: { 'Content-Type': 'application/json' },
+                }),
+          )
+      })
+      window.fetch = (input, init) => {
+        if (
+          typeof input === 'string' &&
+          input === '/api/clients/search' &&
+          typeof init?.body === 'string' &&
+          JSON.parse(init.body).query === 'Задержанный поиск'
+        ) {
+          started()
+          return staleResponse
+        }
+        return originalFetch(input, init)
+      }
+      Object.assign(window, {
+        staleSearch: {
+          started: startedPromise,
+          async release() {
+            release()
+            // A new browser task runs after the promise continuations handling the response.
+            await new Promise<void>((resolve) => {
+              const channel = new MessageChannel()
+              channel.port1.onmessage = () => {
+                channel.port1.close()
+                channel.port2.close()
+                resolve()
+              }
+              channel.port2.postMessage(null)
+            })
+          },
+        },
+      })
+    }, staleOutcome)
+    await page.route('**/api/clients/search', async (route) => {
+      const data = route.request().postDataJSON()
+      if (data.state !== 'all' || !('phone' in data)) return route.continue()
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              id: 'current',
+              name: 'Актуальное совпадение',
+              phone: '',
+              archived: false,
+            },
+          ],
+        },
+      })
+    })
+    await page.getByRole('button', { name: 'Добавить клиента' }).click()
+    const name = page.getByLabel('Имя / ФИО')
+    await name.fill('Задержанный поиск')
+    await page.evaluate(
+      () =>
+        (window as unknown as { staleSearch: { started: Promise<void> } })
+          .staleSearch.started,
+    )
+    await name.fill('Актуальный поиск')
+    await expect(page.getByText('Актуальное совпадение')).toBeVisible()
+    const confirmation = page.getByRole('checkbox', {
+      name: 'Это отдельный клиент, сохранить карточку',
+    })
+    await confirmation.check()
+    await page.evaluate(() =>
+      (
+        window as unknown as { staleSearch: { release: () => Promise<void> } }
+      ).staleSearch.release(),
+    )
+    await expect(page.getByText('Актуальное совпадение')).toBeVisible()
+    await expect(confirmation).toBeChecked()
+    await expect(page.getByText('Устаревший результат')).not.toBeVisible()
+    await expect(
+      page.getByText('Не удалось проверить похожие карточки', { exact: false }),
+    ).not.toBeVisible()
+    await expect(
+      page.getByText('Проверяем похожие карточки…'),
+    ).not.toBeVisible()
+  })
+}

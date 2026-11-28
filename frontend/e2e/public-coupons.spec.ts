@@ -281,6 +281,10 @@ test('public QR, image and paper share live terms without clients or consumption
   ).toBe(200)
   await page.reload()
   await expect(card.getByText('Отозван', { exact: true })).toBeVisible()
+  await expect(card.locator('.public-specialist strong')).toHaveText(
+    specialistName,
+  )
+  await expect(card.locator('.public-restrictions p')).toHaveText(restrictions)
   expect(await page.locator('body').innerText()).not.toContain(
     'Закрытая причина',
   )

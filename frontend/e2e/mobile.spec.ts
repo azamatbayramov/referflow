@@ -206,6 +206,7 @@ test('native sharing passes only a public link and handles cancellation and fail
   context,
   baseURL,
 }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
   await page.addInitScript(() => {
     const state = { outcome: 'success', calls: [] as ShareData[] }
     Object.assign(window, { testShare: state })
@@ -224,6 +225,28 @@ test('native sharing passes only a public link and handles cancellation and fail
     name: 'Отправить купон',
     exact: true,
   })
+  await expect(
+    card.getByText(
+      'Любой, у кого есть ссылка или QR-код, может увидеть условия купона и имя специалиста без входа в кабинет. Не указывайте в условиях данные клиентов.',
+      { exact: true },
+    ),
+  ).toBeVisible()
+  await expect(card.getByAltText('QR-код со ссылкой на купон')).toBeVisible()
+  for (const name of [
+    'Отправить купон',
+    'Скопировать ссылку',
+    'Сохранить изображение',
+  ]) {
+    await expect(card.getByRole('button', { name, exact: true })).toBeEnabled()
+  }
+  await expect(
+    card.getByRole('link', { name: 'Открыть карточку для клиента' }),
+  ).toBeVisible()
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true)
   await send.click()
   await expect(card.getByRole('status')).toHaveText(
     'Ссылка передана в выбранное приложение.',

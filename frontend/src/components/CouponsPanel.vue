@@ -42,6 +42,7 @@ const props = defineProps<{
   csrfToken: string
   initialUsage?: 'all' | 'used' | 'unused'
   redemptionPending?: boolean
+  active: boolean
 }>()
 const usage = ref(props.initialUsage ?? 'all')
 const emit = defineEmits<{
@@ -108,6 +109,14 @@ const clientSearched = ref(false)
 const clientHasMore = ref(false)
 const clientError = ref('')
 const frozen = ref<Input | null>(null)
+const templateConfirmation = ref<CouponTemplate | null>(null)
+const confirmationTitle = ref<HTMLElement | null>(null)
+let activeRevision = 0
+watch(
+  () => props.active,
+  () => activeRevision++,
+  { flush: 'sync' },
+)
 let key = crypto.randomUUID()
 let alive = true
 let listController: AbortController | undefined
@@ -224,7 +233,8 @@ async function create(terms?: CouponTerms & { template_id?: string | null }) {
     frozen.value ||
     frozenRevoke.value !== null ||
     usePending.value ||
-    historyPending.value
+    historyPending.value ||
+    templateConfirmation.value
   )
     return
   if (!selected.value && !form.value) listScroll = window.scrollY
@@ -271,8 +281,28 @@ async function loadSuggestions() {
         'Не удалось загрузить шаблоны. Можно заполнить условия вручную.'
   }
 }
-async function chooseTemplate(id: string) {
-  if (busy.value || frozen.value) return
+function templateBlocked() {
+  return (
+    busy.value ||
+    !!frozen.value ||
+    frozenRevoke.value !== null ||
+    usePending.value ||
+    historyPending.value ||
+    !!templateConfirmation.value
+  )
+}
+function sameTerms(a: CouponTerms, b: CouponTerms) {
+  return JSON.stringify(copyTerms(a)) === JSON.stringify(copyTerms(b))
+}
+async function chooseTemplate(
+  id: string,
+  confirmed = false,
+  stillCurrent?: () => boolean,
+): Promise<'applied' | 'confirm' | 'blocked' | 'failed'> {
+  if (templateBlocked()) return 'blocked'
+  const revision = activeRevision
+  const current =
+    stillCurrent ?? (() => props.active && activeRevision === revision)
   busy.value = true
   error.value = ''
   try {
@@ -281,20 +311,64 @@ async function chooseTemplate(id: string) {
       undefined,
       'GET',
     )) as CouponTemplate
-    if (!alive) return
+    if (
+      !alive ||
+      !current() ||
+      frozen.value ||
+      frozenRevoke.value !== null ||
+      usePending.value ||
+      historyPending.value
+    )
+      return 'blocked'
     if (t.archived) {
       error.value = 'Шаблон уже в архиве. Выберите другой.'
       void loadSuggestions()
-      return
+      return 'failed'
+    }
+    if (
+      !confirmed &&
+      form.value &&
+      (!sameTerms(draft.value, emptyTerms()) ||
+        draft.value.template_id !== null) &&
+      (!sameTerms(draft.value, t) || draft.value.template_id !== t.id)
+    ) {
+      templateConfirmation.value = t
+      return 'confirm'
+    }
+    if (!form.value) {
+      // Keep the operation locked until the fresh template has been checked.
+      busy.value = false
+      const opened = await create({ ...copyTerms(t), template_id: t.id })
+      return opened ? 'applied' : 'blocked'
     }
     draft.value = { ...draft.value, ...copyTerms(t), template_id: t.id }
+    copiedFrom.value = ''
+    return 'applied'
   } catch (e) {
-    if (alive)
-      error.value =
-        e instanceof Error ? e.message : 'Не удалось загрузить шаблон.'
+    if (!alive || !current()) return 'blocked'
+    error.value =
+      e instanceof Error ? e.message : 'Не удалось загрузить шаблон.'
+    return 'failed'
   } finally {
     if (alive) busy.value = false
   }
+}
+async function confirmTemplate() {
+  const t = templateConfirmation.value
+  if (!t) return
+  templateConfirmation.value = null
+  await chooseTemplate(t.id, true)
+  if (alive && props.active) await focusEditor()
+}
+async function cancelTemplate() {
+  templateConfirmation.value = null
+  await focusEditor()
+}
+async function focusTemplateChoice() {
+  await nextTick()
+  if (!props.active) return
+  if (templateConfirmation.value) confirmationTitle.value?.focus()
+  else await focusEditor()
 }
 async function open(c: Coupon) {
   if (
@@ -384,7 +458,7 @@ watch(clientQuery, () => {
   clientError.value = ''
 })
 async function save() {
-  if (busy.value || clientLoading.value) return
+  if (busy.value || clientLoading.value || templateConfirmation.value) return
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -482,7 +556,8 @@ async function close() {
     frozen.value ||
     frozenRevoke.value !== null ||
     usePending.value ||
-    historyPending.value
+    historyPending.value ||
+    templateConfirmation.value
   )
     return
   clientController?.abort()
@@ -502,7 +577,8 @@ async function showList(nextUsage: 'all' | 'used' | 'unused', source = '') {
     frozen.value ||
     frozenRevoke.value !== null ||
     usePending.value ||
-    historyPending.value
+    historyPending.value ||
+    templateConfirmation.value
   )
     return
   await close()
@@ -513,7 +589,14 @@ async function showList(nextUsage: 'all' | 'used' | 'unused', source = '') {
   await load()
   return true
 }
-defineExpose({ showList, create, focusEditor, refreshUsage })
+defineExpose({
+  showList,
+  create,
+  chooseTemplate,
+  focusTemplateChoice,
+  focusEditor,
+  refreshUsage,
+})
 function amount(c: Coupon) {
   return `${c.value.replace(/\.00$/, '').replace('.', ',')} ${c.discount_type === 'percent' ? '%' : '₽'}`
 }
@@ -727,7 +810,8 @@ onBeforeUnmount(() => {
           !!frozen ||
           frozenRevoke !== null ||
           usePending ||
-          historyPending
+          historyPending ||
+          !!templateConfirmation
         "
         @click="close"
       >
@@ -755,9 +839,33 @@ onBeforeUnmount(() => {
       </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="notice" class="success" role="status">{{ notice }}</p>
+      <section
+        v-if="templateConfirmation"
+        class="coupon-action-card"
+        aria-labelledby="replace-template-title"
+      >
+        <h3 id="replace-template-title" ref="confirmationTitle" tabindex="-1">
+          Заменить условия черновика?
+        </h3>
+        <p>
+          Шаблон «{{ templateConfirmation.name }}» заменит условия и источник.
+          Рекомендатель сохранится.
+        </p>
+        <div class="workspace-actions">
+          <button class="primary" type="button" @click="confirmTemplate">
+            Заменить условия
+          </button>
+          <button class="secondary" type="button" @click="cancelTemplate">
+            Отмена
+          </button>
+        </div>
+      </section>
       <div v-if="form" class="coupon-create-card">
         <form v-if="form" :aria-busy="busy" @submit.prevent="save">
-          <fieldset class="coupon-fields" :disabled="busy || !!frozen">
+          <fieldset
+            class="coupon-fields"
+            :disabled="busy || !!frozen || !!templateConfirmation"
+          >
             <div v-if="copiedFrom" class="copy-origin" role="note">
               <strong>На основе купона № {{ copiedFrom }}</strong>
               <p>
@@ -782,7 +890,9 @@ onBeforeUnmount(() => {
                   class="secondary"
                   type="button"
                   :aria-pressed="draft.template_id === t.id"
-                  @click="chooseTemplate(t.id)"
+                  @click="
+                    chooseTemplate(t.id).then(() => focusTemplateChoice())
+                  "
                 >
                   {{ t.name }} ·
                   {{ t.value.replace(/\.00$/, '').replace('.', ',') }}
@@ -912,7 +1022,10 @@ onBeforeUnmount(() => {
             второй купон не создастся. После перезагрузки сначала проверьте
             поиск.
           </p>
-          <button class="primary" :disabled="busy || clientLoading">
+          <button
+            class="primary"
+            :disabled="busy || clientLoading || !!templateConfirmation"
+          >
             {{
               busy
                 ? 'Сохраняем…'

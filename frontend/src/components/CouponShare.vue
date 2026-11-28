@@ -102,6 +102,11 @@ async function download() {
     <div class="share-content">
       <h3>Купон готов к передаче</h3>
       <p class="muted">Клиенту не нужны регистрация и приложение.</p>
+      <p class="operation-note">
+        Любой, у кого есть ссылка или QR-код, может увидеть условия купона и имя
+        специалиста без входа в кабинет. Не указывайте в условиях данные
+        клиентов.
+      </p>
       <div class="share-actions">
         <button
           v-if="canShare"

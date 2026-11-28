@@ -42,6 +42,8 @@ const phone = ref('')
 const busy = ref(false)
 const matches = ref<Client[]>([])
 const duplicatesChecked = ref(false)
+const duplicatePending = ref(false)
+const duplicateError = ref('')
 const acknowledge = ref(false)
 const events = ref<Event[]>([])
 const historyRevision = ref(0)
@@ -56,6 +58,17 @@ let searchController: AbortController | undefined
 let duplicateController: AbortController | undefined
 let alive = true
 let duplicateTimer: ReturnType<typeof setTimeout> | undefined
+
+function clearDuplicates() {
+  duplicateController?.abort()
+  duplicateController = undefined
+  clearTimeout(duplicateTimer)
+  matches.value = []
+  duplicatesChecked.value = false
+  duplicatePending.value = false
+  duplicateError.value = ''
+  acknowledge.value = false
+}
 
 async function api(
   path: string,
@@ -78,6 +91,7 @@ async function api(
   }).catch(() => {
     throw new Error('Нет связи с сервисом. Проверьте соединение и повторите.')
   })
+  signal?.throwIfAborted()
   if (response.status === 401) {
     emit('expired')
     throw new Error('Сеанс завершен. Войдите снова.')
@@ -131,16 +145,12 @@ function more() {
   void load(false)
 }
 function resetForm() {
-  duplicateController?.abort()
-  clearTimeout(duplicateTimer)
+  clearDuplicates()
   selected.value = null
   editingField.value = null
   name.value = ''
   phone.value = ''
-  matches.value = []
   events.value = []
-  duplicatesChecked.value = false
-  acknowledge.value = false
   frozenCreate.value = undefined
   creationKey = crypto.randomUUID()
 }
@@ -162,8 +172,7 @@ async function create() {
 async function open(client: Client) {
   if (busy.value || frozenCreate.value || historyPending.value) return
   if (!form.value) listScroll = window.scrollY
-  duplicateController?.abort()
-  clearTimeout(duplicateTimer)
+  clearDuplicates()
   error.value = ''
   notice.value = ''
   busy.value = true
@@ -192,11 +201,10 @@ async function open(client: Client) {
 }
 async function editField(field: 'name' | 'phone') {
   if (!selected.value || busy.value || historyPending.value) return
+  clearDuplicates()
   name.value = selected.value.name
   phone.value = selected.value.phone
   editingField.value = field
-  matches.value = []
-  acknowledge.value = false
   error.value = ''
   notice.value = ''
   await nextTick()
@@ -204,10 +212,8 @@ async function editField(field: 'name' | 'phone') {
 }
 function cancelEdit() {
   if (busy.value || historyPending.value) return
-  duplicateController?.abort()
-  clearTimeout(duplicateTimer)
+  clearDuplicates()
   editingField.value = null
-  matches.value = []
   error.value = ''
 }
 async function close() {
@@ -221,40 +227,60 @@ async function close() {
   if (window.innerWidth <= 900) window.scrollTo({ top: listScroll })
 }
 function changed() {
-  duplicateController?.abort()
-  clearTimeout(duplicateTimer)
-  duplicatesChecked.value = false
-  acknowledge.value = false
+  clearDuplicates()
+  if (!name.value.trim() && !phone.value.trim()) return
+  duplicatePending.value = true
   duplicateTimer = setTimeout(() => void duplicates(), 350)
 }
 async function duplicates() {
   duplicateController?.abort()
   const controller = new AbortController()
   duplicateController = controller
+  const requestedName = name.value
+  const requestedPhone = phone.value
+  const requestedClient = selected.value?.id
+  const requestedField = editingField.value
+  const previousIds = new Set(matches.value.map((client) => client.id))
+  const wasAcknowledged = acknowledge.value && duplicatesChecked.value
+  const current = () =>
+    alive &&
+    !controller.signal.aborted &&
+    duplicateController === controller &&
+    form.value &&
+    name.value === requestedName &&
+    phone.value === requestedPhone &&
+    selected.value?.id === requestedClient &&
+    editingField.value === requestedField
+  duplicatePending.value = true
+  duplicateError.value = ''
   if (!name.value.trim() && !phone.value.trim()) {
     matches.value = []
+    duplicatesChecked.value = false
+    duplicatePending.value = false
     return
   }
   try {
     const page = await api(
       '/search',
-      { query: name.value, phone: phone.value, state: 'all' },
+      { query: requestedName, phone: requestedPhone, state: 'all' },
       'POST',
       controller.signal,
     )
-    if (!alive || controller.signal.aborted) return
-    matches.value = page.items.filter(
-      (c: Client) => c.id !== selected.value?.id,
-    )
+    if (!current()) return
+    matches.value = page.items.filter((c: Client) => c.id !== requestedClient)
+    acknowledge.value =
+      wasAcknowledged &&
+      matches.value.every((client) => previousIds.has(client.id))
     duplicatesChecked.value = true
   } catch (e) {
-    if (alive && !controller.signal.aborted) {
+    if (current()) {
+      matches.value = []
       duplicatesChecked.value = false
-      error.value =
-        e instanceof Error
-          ? e.message
-          : 'Не удалось проверить похожие карточки.'
+      acknowledge.value = false
+      duplicateError.value = `Не удалось проверить похожие карточки. ${e instanceof Error ? e.message : 'Попробуйте снова.'}`
     }
+  } finally {
+    if (current()) duplicatePending.value = false
   }
 }
 async function save() {
@@ -277,7 +303,8 @@ async function save() {
       await duplicates()
       if (!duplicatesChecked.value) return
       if (matches.value.length && !acknowledge.value) {
-        error.value = 'Проверьте похожие карточки и подтвердите сохранение.'
+        duplicateError.value =
+          'Проверьте похожие карточки и подтвердите сохранение.'
         return
       }
     }
@@ -613,7 +640,13 @@ onBeforeUnmount(() => {
               От 7 до 15 цифр. Общий номер у родственников допустим.
             </p>
           </template>
-          <div v-if="matches.length" class="duplicate-box">
+          <p v-if="duplicatePending" class="muted" role="status">
+            Проверяем похожие карточки…
+          </p>
+          <p v-if="duplicateError" class="error" role="alert">
+            {{ duplicateError }}
+          </p>
+          <div v-if="matches.length && !duplicatePending" class="duplicate-box">
             <h4>Похожие карточки</h4>
             <p>Убедитесь, что этот человек еще не добавлен.</p>
             <ul>
