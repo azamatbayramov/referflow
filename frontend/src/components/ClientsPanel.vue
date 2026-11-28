@@ -55,6 +55,7 @@ const editorTitle = ref<HTMLElement | null>(null)
 let creationKey = crypto.randomUUID()
 const frozenCreate = ref<{ name: string; phone: string; external_id: string }>()
 const historyPending = ref(false)
+const menuClient = ref<string | null>(null)
 const listTitle = ref<HTMLElement | null>(null)
 let listScroll = 0
 let searchController: AbortController | undefined
@@ -405,6 +406,38 @@ async function archive() {
     if (alive) busy.value = false
   }
 }
+async function archiveFromList(client: Client) {
+  if (busy.value || form.value || frozenCreate.value || historyPending.value)
+    return
+  menuClient.value = null
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    await api(
+      `/${client.id}`,
+      {
+        name: client.name,
+        phone: client.phone,
+        external_id: client.external_id,
+        archived: !client.archived,
+        version: client.version,
+      },
+      'PUT',
+    )
+    if (!alive) return
+    await load()
+    notice.value = client.archived
+      ? 'Клиент возвращен из архива.'
+      : 'Клиент отправлен в архив.'
+  } catch (e) {
+    if (alive)
+      error.value =
+        e instanceof Error ? e.message : 'Не удалось изменить статус.'
+  } finally {
+    if (alive) busy.value = false
+  }
+}
 const labels: Record<string, string> = {
   created: 'Карточка создана',
   updated: 'Контакты изменены',
@@ -496,8 +529,9 @@ onBeforeUnmount(() => {
           "
         />
         <ul v-if="!loading && !loadError" class="client-rows">
-          <li v-for="client in items" :key="client.id">
+          <li v-for="client in items" :key="client.id" class="client-row">
             <button
+              class="client-row-open"
               type="button"
               :disabled="busy || !!frozenCreate || historyPending"
               :aria-pressed="selected?.id === client.id"
@@ -512,6 +546,33 @@ onBeforeUnmount(() => {
                 client.archived ? 'В архиве' : 'Открыть'
               }}</span>
             </button>
+            <div
+              class="client-row-actions"
+              @focusout="
+                ($event.currentTarget as HTMLElement).contains(
+                  $event.relatedTarget as Node | null,
+                ) || (menuClient = null)
+              "
+              @keydown.esc.stop="menuClient = null"
+            >
+              <button
+                class="client-actions-toggle"
+                type="button"
+                :aria-label="`Действия: ${client.name}`"
+                :aria-expanded="menuClient === client.id"
+                :disabled="busy || form || !!frozenCreate || historyPending"
+                @click="
+                  menuClient = menuClient === client.id ? null : client.id
+                "
+              >
+                <span aria-hidden="true">⋮</span>
+              </button>
+              <div v-if="menuClient === client.id" class="client-actions-menu">
+                <button type="button" @click="archiveFromList(client)">
+                  {{ client.archived ? 'Вернуть из архива' : 'В архив' }}
+                </button>
+              </div>
+            </div>
           </li>
         </ul>
         <button

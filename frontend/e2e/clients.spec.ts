@@ -64,6 +64,62 @@ test('external ID can be corrected after a duplicate', async ({ page }) => {
   await expect(card).toContainText('CRM-789')
   await expect(card.getByRole('alert')).toHaveCount(0)
 })
+test('archive and restore a client from the list', async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  await login(page)
+  const session = await (await context.request.get('/api/auth/session')).json()
+  const headers = {
+    Origin: new URL(baseURL!).origin,
+    'X-CSRF-Token': session.csrf_token,
+    'Idempotency-Key': randomUUID(),
+  }
+  const created = await context.request.post('/api/clients', {
+    headers,
+    data: { name: 'Клиент для архива', external_id: 'CRM-archive' },
+  })
+  expect(created.status()).toBe(201)
+  const client = await created.json()
+  await page.getByRole('button', { name: 'Найти', exact: true }).click()
+  const actions = page.getByRole('button', {
+    name: 'Действия: Клиент для архива',
+  })
+  const changed = await context.request.put(`/api/clients/${client.id}`, {
+    headers,
+    data: {
+      name: client.name,
+      phone: '+79991234567',
+      external_id: client.external_id,
+      archived: false,
+      version: client.version,
+    },
+  })
+  expect(changed.ok()).toBeTruthy()
+  await actions.click()
+  await page.getByRole('button', { name: 'В архив', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('Карточка уже изменена')
+  let detail = await (
+    await context.request.get(`/api/clients/${client.id}`)
+  ).json()
+  expect(detail.client.archived).toBe(false)
+  expect(detail.client.phone).toBe('+79991234567')
+  await page.getByRole('button', { name: 'Найти', exact: true }).click()
+  await actions.click()
+  await page.getByRole('button', { name: 'В архив', exact: true }).click()
+  await expect(actions).toHaveCount(0)
+  detail = await (await context.request.get(`/api/clients/${client.id}`)).json()
+  expect(detail.client.archived).toBe(true)
+  expect(detail.client.external_id).toBe('CRM-archive')
+  await page.getByRole('checkbox', { name: 'Архивированные' }).check()
+  await actions.click()
+  await page.getByRole('button', { name: 'Вернуть из архива' }).click()
+  await expect(page.getByText('Клиент возвращен из архива.')).toBeVisible()
+  detail = await (await context.request.get(`/api/clients/${client.id}`)).json()
+  expect(detail.client.archived).toBe(false)
+  expect(detail.client.external_id).toBe('CRM-archive')
+})
 test('find, create, correct contacts, duplicate warning, archive and restore', async ({
   page,
   context,

@@ -695,6 +695,41 @@ details[open] > summary {
 .client-state {
   flex-shrink: 0;
 }
+.client-row {
+  display: flex;
+  align-items: center;
+}
+.client-row .client-row-open {
+  flex: 1;
+  min-width: 0;
+}
+.client-row-actions {
+  position: relative;
+  flex: none;
+}
+.client-row .client-actions-toggle {
+  width: 48px;
+  min-height: 48px;
+  justify-content: center;
+  padding: 0;
+  font-size: 24px;
+}
+.client-actions-menu {
+  position: absolute;
+  z-index: 5;
+  right: 0;
+  top: 100%;
+  min-width: 200px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 15%);
+}
+.client-row .client-actions-menu button {
+  min-height: 48px;
+  padding: 10px 12px;
+}
 .status-chip,
 .public-status {
   display: inline-block;
