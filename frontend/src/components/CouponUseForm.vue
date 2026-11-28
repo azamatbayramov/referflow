@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
-import RedemptionHistory from './RedemptionHistory.vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import QuickClientForm from './QuickClientForm.vue'
 import {
   redemptionRequest,
   RedemptionError,
   redemptionValue,
+  type Redemption,
 } from '../redemptions'
 type Coupon = {
   id: string
@@ -28,16 +28,63 @@ const props = defineProps<{
   csrfToken: string
   refreshToken: number
   blocked?: boolean
+  idPrefix?: string
 }>()
 const emit = defineEmits<{
   expired: []
   changed: []
   pending: [pending: boolean]
+  result: [status: 'confirmed' | 'canceled' | null]
 }>()
+const prefix = computed(() => props.idPrefix ?? 'redemption')
+const eligibility = ref(''),
+  checking = ref(false)
+const eligibilityLabels: Record<string, string> = {
+  personal_limit:
+    'Для выбранного получателя лимит этого купона уже использован. Выберите другого клиента или проверьте историю.',
+  archived_client: 'Клиент находится в архиве. Выберите активного клиента.',
+  revoked: 'Купон отозван.',
+  expired: 'Срок действия купона истек.',
+  total_limit: 'Общий лимит купона исчерпан.',
+}
+let eligibilityController: AbortController | undefined
+async function checkEligibility() {
+  eligibilityController?.abort()
+  eligibility.value = ''
+  checking.value = false
+  if (!clientId.value || frozen.value || completed.value) return
+  const current = new AbortController()
+  eligibilityController = current
+  checking.value = true
+  try {
+    const response = await fetch(
+      `/api/coupons/${props.coupon.id}/eligibility`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': props.csrfToken,
+        },
+        body: JSON.stringify({ client_id: clientId.value }),
+        signal: AbortSignal.any([current.signal, AbortSignal.timeout(10000)]),
+      },
+    )
+    if (response.status === 401) emit('expired')
+    if (!response.ok) throw new Error()
+    const result = await response.json()
+    if (alive && !current.signal.aborted) eligibility.value = result.status
+  } catch {
+    if (alive && !current.signal.aborted) eligibility.value = 'unavailable'
+  } finally {
+    if (alive && !current.signal.aborted) checking.value = false
+  }
+}
 const addingClient = ref(false),
-  quickPending = ref(false),
-  recipientPending = ref(false)
+  quickPending = ref(false)
 function chooseCreated(client: Client) {
+  controller?.abort()
+  loading.value = false
   clients.value = [client]
   clientId.value = client.id
   addingClient.value = false
@@ -54,27 +101,80 @@ const query = ref(''),
   error = ref(''),
   notice = ref(''),
   frozen = ref<Input | null>(null)
+const completed = ref(false)
+const receipt = ref<Redemption | null>(null)
+const canceling = ref(false),
+  cancelReason = ref(''),
+  frozenCancel = ref<string | null>(null)
+const selectedClient = computed(() =>
+  clients.value.find((client) => client.id === clientId.value),
+)
+const locked = computed(
+  () =>
+    busy.value ||
+    !!frozen.value ||
+    frozenCancel.value !== null ||
+    quickPending.value ||
+    !!props.blocked,
+)
+const searched = ref(false)
+const hasMore = ref(false)
+let searchTimer: ReturnType<typeof setTimeout> | undefined
 watch(
   () =>
     busy.value ||
     !!frozen.value ||
-    quickPending.value ||
-    recipientPending.value,
+    frozenCancel.value !== null ||
+    quickPending.value,
   (value) => emit('pending', value),
 )
 let key = crypto.randomUUID()
 let alive = true
 let controller: AbortController | undefined
 function selectionChanged() {
+  completed.value = false
+  emit('result', null)
+  receipt.value = null
+  canceling.value = false
+  cancelReason.value = ''
   single.value = false
   first.value = false
   notice.value = ''
   error.value = ''
   key = crypto.randomUUID()
+  void checkEligibility()
 }
+function choose(client: Client) {
+  if (locked.value) return
+  controller?.abort()
+  loading.value = false
+  clientId.value = client.id
+  selectionChanged()
+}
+function changeRecipient() {
+  if (locked.value) return
+  clientId.value = ''
+  query.value = ''
+  clients.value = []
+  searched.value = false
+  selectionChanged()
+}
+function addRecipient() {
+  if (locked.value) return
+  controller?.abort()
+  loading.value = false
+  addingClient.value = true
+}
+watch(query, () => {
+  clearTimeout(searchTimer)
+  controller?.abort()
+  clients.value = []
+  searched.value = false
+  searchTimer = setTimeout(() => void search(), 300)
+})
 async function search() {
-  if (busy.value || frozen.value || recipientPending.value || props.blocked)
-    return
+  clearTimeout(searchTimer)
+  if (locked.value || clientId.value || addingClient.value) return
   controller?.abort()
   const current = new AbortController()
   controller = current
@@ -102,7 +202,11 @@ async function search() {
     if (!response.ok)
       throw new Error('Не удалось найти клиента. Повторите поиск.')
     const page = await response.json()
-    if (alive && !current.signal.aborted) clients.value = page.items
+    if (alive && !current.signal.aborted) {
+      clients.value = page.items
+      hasMore.value = page.has_more
+      searched.value = true
+    }
   } catch (e) {
     if (alive && !current.signal.aborted)
       error.value = e instanceof Error ? e.message : 'Нет связи с сервисом.'
@@ -111,7 +215,12 @@ async function search() {
   }
 }
 async function apply() {
-  if (busy.value || loading.value || recipientPending.value || props.blocked)
+  if (
+    busy.value ||
+    loading.value ||
+    props.blocked ||
+    (!frozen.value && (completed.value || eligibility.value !== 'eligible'))
+  )
     return
   busy.value = true
   error.value = ''
@@ -135,9 +244,15 @@ async function apply() {
     key = crypto.randomUUID()
     single.value = false
     first.value = false
+    completed.value = true
+    receipt.value = record
+    eligibilityController?.abort()
+    eligibility.value = ''
+    checking.value = false
     notice.value = record.canceled_at
       ? 'Это использование уже отменено. Новая операция не создана.'
       : 'Использование подтверждено.'
+    emit('result', record.canceled_at ? 'canceled' : 'confirmed')
     emit('changed')
   } catch (e) {
     if (alive) {
@@ -154,6 +269,72 @@ async function apply() {
     if (alive) busy.value = false
   }
 }
+async function cancelUse() {
+  if (busy.value || props.blocked || !receipt.value) return
+  busy.value = true
+  error.value = ''
+  frozenCancel.value ??= cancelReason.value.trim()
+  try {
+    const record = await redemptionRequest(
+      `/${receipt.value.id}/cancel`,
+      props.csrfToken,
+      { reason: frozenCancel.value },
+    )
+    if (!alive) return
+    receipt.value = record
+    frozenCancel.value = null
+    canceling.value = false
+    cancelReason.value = ''
+    notice.value = 'Использование отменено. Лимиты освобождены.'
+    emit('result', 'canceled')
+    emit('changed')
+  } catch (e) {
+    if (!alive) return
+    if (e instanceof RedemptionError) {
+      if (e.status === 401) emit('expired')
+      if ([400, 404].includes(e.status)) frozenCancel.value = null
+    }
+    error.value =
+      e instanceof Error ? e.message : 'Не удалось отменить использование.'
+  } finally {
+    if (alive) busy.value = false
+  }
+}
+async function refreshReceipt() {
+  const current = receipt.value
+  if (!current || busy.value || frozenCancel.value !== null) return
+  try {
+    const record = await redemptionRequest(
+      `/${current.id}`,
+      props.csrfToken,
+      undefined,
+      'GET',
+    )
+    if (
+      !alive ||
+      receipt.value !== current ||
+      busy.value ||
+      frozenCancel.value !== null
+    )
+      return
+    receipt.value = record
+    if (record.canceled_at && !current.canceled_at) {
+      canceling.value = false
+      notice.value = 'Использование отменено. Лимиты освобождены.'
+      emit('result', 'canceled')
+    }
+  } catch (e) {
+    if (alive && e instanceof RedemptionError && e.status === 401)
+      emit('expired')
+  }
+}
+watch(
+  () => props.refreshToken,
+  () => {
+    if (!frozen.value) void checkEligibility()
+    void refreshReceipt()
+  },
+)
 watch(
   () => props.coupon.id,
   () => {
@@ -167,45 +348,80 @@ watch(
 onBeforeUnmount(() => {
   alive = false
   controller?.abort()
+  eligibilityController?.abort()
+  clearTimeout(searchTimer)
   emit('pending', false)
 })
 </script>
 <template>
-  <section class="coupon-use" aria-labelledby="coupon-use-title">
-    <h4 id="coupon-use-title">Использовать купон</h4>
-    <p class="field-help">Найдите клиента по имени или телефону.</p>
+  <section class="coupon-use" :aria-labelledby="`${prefix}-use-title`">
+    <h4 :id="`${prefix}-use-title`" class="sr-only">
+      Получатель и подтверждения
+    </h4>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="success" role="status">{{ notice }}</p>
-    <div v-show="!addingClient">
+    <div v-show="!addingClient && !clientId" class="recipient-picker">
+      <p class="field-help">
+        Найдите клиента или добавьте нового. Выбор клиента еще не применяет
+        купон.
+      </p>
       <form
         class="client-search"
         role="search"
         aria-label="Поиск получателя скидки"
         @submit.prevent="search"
       >
-        <label for="redemption-client-search">Найти получателя скидки</label>
+        <label :for="`${prefix}-client-search`">Найти получателя скидки</label>
         <div class="search-row">
           <input
-            id="redemption-client-search"
+            :id="`${prefix}-client-search`"
             v-model="query"
             enterkeyhint="search"
             maxlength="120"
-            :disabled="busy || !!frozen || recipientPending || blocked"
-          /><button
-            class="secondary"
-            :disabled="
-              busy || loading || !!frozen || recipientPending || blocked
-            "
-          >
-            Найти
-          </button>
+            type="search"
+            placeholder="Имя или телефон"
+            autocomplete="off"
+            :disabled="locked"
+          />
         </div>
       </form>
+      <p v-if="loading" role="status">Ищем клиентов…</p>
+      <ul
+        v-else-if="clients.length"
+        class="recipient-results"
+        aria-label="Найденные клиенты"
+      >
+        <li v-for="client in clients" :key="client.id">
+          <button
+            type="button"
+            :disabled="locked"
+            :aria-label="`Выбрать: ${client.name}`"
+            @click="choose(client)"
+          >
+            <span class="recipient-avatar" aria-hidden="true">{{
+              client.name.slice(0, 1)
+            }}</span>
+            <span
+              ><strong>{{ client.name }}</strong
+              ><span class="muted">{{
+                client.phone || 'Телефон не указан'
+              }}</span></span
+            >
+            <span aria-hidden="true">→</span>
+          </button>
+        </li>
+      </ul>
+      <p v-else-if="searched" class="field-help">
+        Клиент не найден. Проверьте имя или добавьте новую карточку.
+      </p>
+      <p v-if="!loading && hasMore && clients.length" class="field-help">
+        Показаны первые 50 клиентов. Уточните имя или телефон.
+      </p>
       <button
-        class="text-button add-client-link"
+        class="secondary add-client-link"
         type="button"
-        :disabled="busy || !!frozen || recipientPending || blocked"
-        @click="addingClient = true"
+        :disabled="locked"
+        @click="addRecipient"
       >
         + Добавить клиента здесь
       </button>
@@ -219,52 +435,100 @@ onBeforeUnmount(() => {
       @cancel="addingClient = false"
     />
     <form v-show="!addingClient" @submit.prevent="apply">
-      <fieldset
-        class="coupon-fields"
-        :disabled="busy || !!frozen || recipientPending || blocked"
+      <div
+        v-if="selectedClient"
+        class="selected-recipient"
+        aria-label="Выбранный получатель"
       >
-        <label for="redemption-client">Получатель скидки</label
-        ><select
-          id="redemption-client"
-          v-model="clientId"
-          required
-          @change="selectionChanged"
+        <span class="recipient-avatar" aria-hidden="true">{{
+          selectedClient.name.slice(0, 1)
+        }}</span>
+        <div>
+          <span class="field-help">Получатель скидки</span
+          ><strong>{{ selectedClient.name }}</strong
+          ><span class="muted">{{
+            selectedClient.phone || 'Телефон не указан'
+          }}</span>
+        </div>
+        <button
+          v-if="!completed"
+          class="text-button"
+          type="button"
+          :disabled="locked"
+          @click="changeRecipient"
         >
-          <option value="">Выберите клиента</option>
-          <option v-for="c in clients" :key="c.id" :value="c.id">
-            {{ c.name }} · {{ c.phone || 'Без телефона' }}
-          </option>
-        </select>
-        <p class="use-value">
-          {{ redemptionValue(coupon) }} · купон № {{ coupon.code }}
+          Изменить
+        </button>
+      </div>
+      <fieldset class="coupon-fields" :disabled="locked">
+        <p v-if="checking" role="status">Проверяем доступность для клиента…</p>
+        <p
+          v-else-if="!completed && eligibility && eligibility !== 'eligible'"
+          class="error"
+          role="alert"
+        >
+          {{
+            eligibilityLabels[eligibility] ||
+            'Не удалось проверить доступность для клиента.'
+          }}
         </p>
-        <p v-if="coupon.restrictions" class="use-restrictions">
-          {{ coupon.restrictions }}
-        </p>
-        <p class="field-help">Проверьте условия и отметьте подтверждения.</p>
-        <label class="check-label"
-          ><input v-model="single" type="checkbox" required />Подтверждаю: на
-          этот фактический прием применяется один купон</label
+        <button
+          v-if="!completed && eligibility === 'unavailable'"
+          class="secondary"
+          type="button"
+          @click="checkEligibility"
         >
-        <label v-if="coupon.first_visit_only" class="check-label"
-          ><input v-model="first" type="checkbox" required />Подтверждаю: это
-          первое посещение этого специалиста с учетом прежних приемов</label
+          Повторить проверку
+        </button>
+        <div
+          v-show="!completed && (eligibility === 'eligible' || !!frozen)"
+          class="recipient-confirmations"
         >
+          <h4>Подтверждения перед применением</h4>
+          <p class="use-value">
+            Купон № {{ coupon.code }} · {{ redemptionValue(coupon) }}
+          </p>
+          <p v-if="coupon.restrictions" class="use-restrictions">
+            {{ coupon.restrictions }}
+          </p>
+          <p class="field-help">Проверьте условия и отметьте подтверждения.</p>
+          <label class="check-label"
+            ><input
+              v-model="single"
+              type="checkbox"
+              :required="!completed && eligibility === 'eligible'"
+            /><span
+              >Подтверждаю: на этот фактический прием применяется один
+              купон</span
+            ></label
+          >
+          <label v-if="coupon.first_visit_only" class="check-label"
+            ><input
+              v-model="first"
+              type="checkbox"
+              :required="!completed && eligibility === 'eligible'"
+            /><span
+              >Подтверждаю: это первое посещение этого специалиста с учетом
+              прежних приемов</span
+            ></label
+          >
+        </div>
       </fieldset>
       <p v-if="frozen" class="field-help">
         Результат отправки мог сохраниться. Повторите тот же запрос; после
         перезагрузки сначала проверьте историю.
       </p>
-      <p v-else-if="coupon.status !== 'available'" class="muted">
+      <p v-else-if="!completed && coupon.status !== 'available'" class="muted">
         Купон недоступен для нового использования.
       </p>
       <button
+        v-show="!completed && (eligibility === 'eligible' || !!frozen)"
         class="primary"
         :disabled="
           busy ||
           loading ||
-          recipientPending ||
           blocked ||
+          (!frozen && (checking || eligibility !== 'eligible')) ||
           (!frozen && coupon.status !== 'available')
         "
       >
@@ -277,18 +541,62 @@ onBeforeUnmount(() => {
         }}
       </button>
     </form>
-    <details v-if="clientId && !addingClient" class="recipient-history">
-      <summary>История клиента</summary>
-      <RedemptionHistory
-        v-if="clientId"
-        :client-id="clientId"
-        :csrf-token="csrfToken"
-        :refresh-token="refreshToken"
-        title="История получателя скидки"
-        @pending="recipientPending = $event"
-        @expired="emit('expired')"
-        @changed="emit('changed')"
-      />
-    </details>
+    <div v-if="completed && !addingClient" class="redemption-next-actions">
+      <form v-if="canceling" class="cancel-form" @submit.prevent="cancelUse">
+        <label :for="`${prefix}-cancel-reason`"
+          >Причина отмены использования</label
+        >
+        <input
+          :id="`${prefix}-cancel-reason`"
+          v-model="cancelReason"
+          required
+          maxlength="500"
+          :disabled="busy || frozenCancel !== null || blocked"
+        />
+        <p class="field-help">
+          Отмена сохранит историю и освободит лимиты. Отзыв и срок купона
+          останутся в силе.
+        </p>
+        <p v-if="frozenCancel !== null" class="field-help">
+          Результат отмены пока неизвестен. Повторите запрос с той же причиной.
+        </p>
+        <div class="search-row">
+          <button class="secondary" :disabled="busy || blocked">
+            {{
+              busy
+                ? 'Отменяем…'
+                : frozenCancel !== null
+                  ? 'Повторить отмену'
+                  : 'Подтвердить отмену'
+            }}
+          </button>
+          <button
+            class="text-button"
+            type="button"
+            :disabled="locked"
+            @click="canceling = false"
+          >
+            Не отменять
+          </button>
+        </div>
+      </form>
+      <button
+        v-else-if="receipt && !receipt.canceled_at"
+        type="button"
+        class="secondary"
+        :disabled="locked"
+        @click="canceling = true"
+      >
+        Отменить использование
+      </button>
+      <button
+        type="button"
+        class="primary"
+        :disabled="locked"
+        @click="changeRecipient"
+      >
+        Новое применение купона
+      </button>
+    </div>
   </section>
 </template>

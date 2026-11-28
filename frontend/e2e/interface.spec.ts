@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test, type Page, type BrowserContext } from '@playwright/test'
-import { manage } from './helpers'
+import { manage, openRedemptionFromCoupon, startNewUse } from './helpers'
 async function setup(
   page: Page,
   context: BrowserContext,
@@ -62,10 +62,7 @@ test('inline client survives lost response and section switches with one creatio
     fullPage: true,
   })
   await open(page, coupon.code)
-  const form = page.getByRole('region', {
-    name: 'Использовать купон',
-    exact: true,
-  })
+  const form = await openRedemptionFromCoupon(page)
   await form
     .getByRole('button', { name: '+ Добавить клиента здесь', exact: true })
     .click()
@@ -94,19 +91,24 @@ test('inline client survives lost response and section switches with one creatio
     }),
   ).toBeVisible()
   await expect(
-    page.getByRole('button', { name: '← Назад к купонам', exact: true }),
+    page.getByRole('button', { name: '← Назад к условиям', exact: true }),
   ).toBeDisabled()
   await page
     .getByRole('link', { name: 'Referflow — главная', exact: true })
     .click()
+  await page.getByRole('button', { name: 'Применить', exact: true }).click()
   await expect(
     quick.getByRole('button', {
       name: 'Повторить сохранение клиента',
       exact: true,
     }),
   ).toBeVisible()
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
   await page.getByRole('button', { name: 'Отправить', exact: true }).click()
   await page.getByRole('button', { name: 'Использовать', exact: true }).click()
+  await page
+    .getByRole('button', { name: 'Применить этот купон', exact: true })
+    .click()
   await expect(
     quick.getByRole('button', {
       name: 'Повторить сохранение клиента',
@@ -114,13 +116,13 @@ test('inline client survives lost response and section switches with one creatio
     }),
   ).toBeVisible()
   await page.getByRole('button', { name: 'Статистика', exact: true }).click()
-  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  await page.getByRole('button', { name: 'Применить', exact: true }).click()
   await quick
     .getByRole('button', { name: 'Повторить сохранение клиента', exact: true })
     .click()
   await expect(
-    form.getByLabel('Получатель скидки', { exact: true }),
-  ).not.toHaveValue('')
+    form.getByLabel('Выбранный получатель', { exact: true }),
+  ).toContainText('Новый Тестовый')
   expect(keys).toHaveLength(2)
   expect(keys[0]).toBe(keys[1])
   const matches = await (
@@ -130,6 +132,21 @@ test('inline client survives lost response and section switches with one creatio
     })
   ).json()
   expect(matches.items).toHaveLength(1)
+  const eligibility = await (
+    await context.request.post(`/api/coupons/${coupon.id}/eligibility`, {
+      headers,
+      data: { client_id: matches.items[0].id },
+    })
+  ).json()
+  expect(eligibility.status).toBe('eligible')
+  const beforeUse = await (
+    await context.request.post('/api/redemptions/search', {
+      headers,
+      data: { client_id: matches.items[0].id },
+    })
+  ).json()
+  expect(beforeUse.items).toHaveLength(0)
+  await expect(form.getByRole('alert')).not.toBeVisible()
   const single = form.getByLabel(
     'Подтверждаю: на этот фактический прием применяется один купон',
     { exact: true },
@@ -168,7 +185,7 @@ test('inline client survives lost response and section switches with one creatio
       name: 'Подтвердить использование',
       exact: true,
     }),
-  ).toBeDisabled()
+  ).not.toBeVisible()
   let release!: () => void
   let persisted!: () => void
   const hold = new Promise<void>((resolve) => {
@@ -183,6 +200,7 @@ test('inline client survives lost response and section switches with one creatio
     await hold
     await route.fulfill({ response })
   })
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
   await page.getByRole('button', { name: 'История', exact: true }).click()
   const history = page.getByRole('region', {
     name: 'История этого купона',
@@ -208,12 +226,15 @@ test('inline client survives lost response and section switches with one creatio
   } finally {
     release()
   }
+  await page.getByRole('button', { name: 'Применить', exact: true }).click()
+  await startNewUse(form, 'Новый Тестовый')
   await expect(
     form.getByRole('button', {
       name: 'Подтвердить использование',
       exact: true,
     }),
   ).toBeEnabled()
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
   await page
     .getByRole('button', { name: '← Назад к купонам', exact: true })
     .click()
@@ -238,10 +259,7 @@ test('inline duplicate search selects an existing client without creating anothe
     })
   ).json()
   await open(page, coupon.code)
-  const form = page.getByRole('region', {
-    name: 'Использовать купон',
-    exact: true,
-  })
+  const form = await openRedemptionFromCoupon(page)
   await form
     .getByRole('button', { name: '+ Добавить клиента здесь', exact: true })
     .click()
@@ -264,8 +282,8 @@ test('inline duplicate search selects an existing client without creating anothe
   ).not.toBeChecked()
   await quick.getByRole('button', { name: /Существующий Тестовый/ }).click()
   await expect(
-    form.getByLabel('Получатель скидки', { exact: true }),
-  ).toHaveValue(existing.id)
+    form.getByLabel('Выбранный получатель', { exact: true }),
+  ).toContainText(existing.name)
   const found = await (
     await context.request.post('/api/clients/search', { headers, data: {} })
   ).json()

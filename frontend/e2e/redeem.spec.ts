@@ -1,0 +1,462 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { expect, test } from '@playwright/test'
+import { manage } from './helpers'
+
+test('dedicated redemption checks the recipient and preserves a lost confirmation across sections', async ({
+  page,
+  context,
+  baseURL,
+}, info) => {
+  const login = `redeem-flow-${randomBytes(8).toString('hex')}`
+  const password = randomBytes(12).toString('base64url')
+  manage(
+    [
+      'create-user',
+      '--login',
+      login,
+      '--name',
+      'Тестовый специалист',
+      '--password-stdin',
+    ],
+    password,
+  )
+  await page.goto('/')
+  await page.getByLabel('Логин', { exact: true }).fill(login)
+  await page.getByLabel('Пароль', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Войти', exact: true }).click()
+  await page.getByRole('button', { name: 'Применить', exact: true }).click()
+  const workspace = page.getByRole('region', {
+    name: 'Применение купона',
+    exact: true,
+  })
+  const recipientHistoryRequests: string[] = []
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/redemptions/search'))
+      recipientHistoryRequests.push(request.url())
+  })
+  const session = await (await context.request.get('/api/auth/session')).json()
+  const headers = {
+    Origin: new URL(baseURL!).origin,
+    'X-CSRF-Token': session.csrf_token,
+  }
+  const clientResponse = await context.request.post('/api/clients', {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: { name: 'Получатель Тестовый' },
+  })
+  expect(clientResponse.status()).toBe(201)
+  const client = await clientResponse.json()
+  const couponResponse = await context.request.post('/api/coupons', {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: {
+      discount_type: 'percent',
+      value: '20',
+      first_visit_only: true,
+      total_limit: 2,
+      per_client_limit: 1,
+      restrictions: 'Только консультация',
+    },
+  })
+  expect(couponResponse.status()).toBe(201)
+  const coupon = await couponResponse.json()
+  const number = workspace.getByLabel('Номер купона для применения', {
+    exact: true,
+  })
+  const check = workspace.getByRole('button', {
+    name: 'Проверить купон',
+    exact: true,
+  })
+  const numberBox = await number.boundingBox()
+  const checkBox = await check.boundingBox()
+  expect(numberBox).not.toBeNull()
+  expect(checkBox).not.toBeNull()
+  expect(checkBox!.y).toBeGreaterThanOrEqual(numberBox!.y + numberBox!.height)
+  await page.screenshot({
+    path: info.outputPath('redeem-number.png'),
+    fullPage: true,
+  })
+  // Choose a valid but absent number rather than depending on random issuance.
+  const absent = coupon.code === '000000' ? '000001' : '000000'
+  await number.fill(absent)
+  await workspace
+    .getByRole('button', { name: 'Проверить купон', exact: true })
+    .click()
+  await expect(
+    workspace.getByRole('heading', { name: 'Купон не найден', exact: true }),
+  ).toBeFocused()
+  await expect(
+    workspace.getByText(`№ ${absent}`, { exact: true }),
+  ).toBeVisible()
+  await expect(number).not.toBeVisible()
+  await expect(
+    workspace.getByRole('button', { name: 'Выбрать получателя', exact: true }),
+  ).not.toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('redeem-not-found.png'),
+    fullPage: true,
+  })
+  await workspace
+    .getByRole('button', { name: 'Проверить другой номер', exact: true })
+    .click()
+  await expect(number).toHaveValue(absent)
+  await number.fill(coupon.code)
+  await workspace
+    .getByRole('button', { name: 'Проверить купон', exact: true })
+    .click()
+  await expect(
+    workspace.getByText('Купон доступен', { exact: true }),
+  ).toBeVisible()
+  await expect(
+    workspace.getByText('Только консультация', { exact: true }).first(),
+  ).toBeVisible()
+  await expect(
+    workspace.getByRole('heading', { name: 'Условия купона', exact: true }),
+  ).toBeFocused()
+  await expect(number).not.toBeVisible()
+  await expect(workspace.getByRole('note')).not.toBeVisible()
+  await expect(
+    workspace.getByLabel('Найти получателя скидки', { exact: true }),
+  ).not.toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('redeem-conditions.png'),
+    fullPage: true,
+  })
+  await workspace
+    .getByRole('button', { name: 'Выбрать получателя', exact: true })
+    .click()
+  const single = workspace.getByLabel(
+    'Подтверждаю: на этот фактический прием применяется один купон',
+    { exact: true },
+  )
+  const first = workspace.getByLabel(
+    'Подтверждаю: это первое посещение этого специалиста с учетом прежних приемов',
+    { exact: true },
+  )
+  await expect(single).not.toBeVisible()
+  await workspace
+    .getByLabel('Найти получателя скидки', { exact: true })
+    .fill('Получатель')
+  await expect(
+    workspace.getByRole('button', { name: 'Найти', exact: true }),
+  ).toHaveCount(0)
+  await expect(
+    workspace.getByRole('button', {
+      name: 'Выбрать: Получатель Тестовый',
+      exact: true,
+    }),
+  ).toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('redeem-search-results.png'),
+    fullPage: true,
+  })
+  await workspace
+    .getByRole('button', { name: 'Выбрать: Получатель Тестовый', exact: true })
+    .click()
+  await expect(single).toBeVisible()
+  await expect(single).not.toBeChecked()
+  await expect(first).not.toBeChecked()
+  expect(recipientHistoryRequests).toHaveLength(0)
+  await expect(workspace.locator('.redemption-coupon-context')).toHaveText(
+    `Купон № ${coupon.code} · 20 %`,
+  )
+  await workspace
+    .getByRole('button', { name: '← Назад к условиям', exact: true })
+    .click()
+  await expect(single).not.toBeVisible()
+  await workspace
+    .getByRole('button', { name: 'Выбрать получателя', exact: true })
+    .click()
+  await expect(
+    workspace.getByLabel('Выбранный получатель', { exact: true }),
+  ).toContainText(client.name)
+  await expect(single).not.toBeChecked()
+  await expect(first).not.toBeChecked()
+  await page.screenshot({
+    path: info.outputPath('redeem-recipient.png'),
+    fullPage: true,
+  })
+  await single.check()
+  await first.check()
+  let lose = true
+  const keys: string[] = []
+  const bodies: unknown[] = []
+  await page.route('**/api/redemptions', async (route) => {
+    keys.push(route.request().headers()['idempotency-key'])
+    bodies.push(route.request().postDataJSON())
+    if (lose) {
+      lose = false
+      await route.fetch()
+      await route.abort('failed')
+    } else await route.continue()
+  })
+  await workspace
+    .getByRole('button', { name: 'Подтвердить использование', exact: true })
+    .click()
+  await expect(
+    workspace.getByRole('button', {
+      name: 'Повторить подтверждение',
+      exact: true,
+    }),
+  ).toBeVisible()
+  await expect(workspace.getByText('Шаг 3 из 4', { exact: true })).toBeVisible()
+  await expect(number).toBeDisabled()
+  await expect(
+    workspace.getByRole('button', { name: '← Назад к условиям', exact: true }),
+  ).toBeDisabled()
+  await page.getByRole('button', { name: 'Шаблоны', exact: true }).click()
+  await page.getByRole('button', { name: 'Применить', exact: true }).click()
+  await workspace
+    .getByRole('button', { name: 'Повторить подтверждение', exact: true })
+    .click()
+  await expect(
+    workspace.getByText('Использование подтверждено.', { exact: true }),
+  ).toBeVisible()
+  expect(keys).toHaveLength(2)
+  await expect(
+    workspace.getByRole('heading', { name: 'Купон применён', exact: true }),
+  ).toBeFocused()
+  await expect(workspace.getByText('Шаг 4 из 4', { exact: true })).toBeVisible()
+  expect(keys[0]).toBe(keys[1])
+  expect(bodies[0]).toEqual(bodies[1])
+  await expect(workspace.getByRole('alert')).not.toBeVisible()
+  await expect(single).not.toBeVisible()
+  await expect(
+    workspace.getByRole('button', { name: 'Изменить', exact: true }),
+  ).not.toBeVisible()
+  await expect(
+    workspace.getByRole('button', {
+      name: 'Продолжить с этим клиентом',
+      exact: true,
+    }),
+  ).toHaveCount(0)
+  await page.screenshot({
+    path: info.outputPath('redeem-completed.png'),
+    fullPage: true,
+  })
+  const newUse = workspace.getByRole('button', {
+    name: 'Новое применение купона',
+    exact: true,
+  })
+  const centers = await newUse.evaluate((button) => {
+    const range = document.createRange()
+    range.selectNodeContents(button)
+    const text = range.getBoundingClientRect()
+    const box = button.getBoundingClientRect()
+    return { text: text.x + text.width / 2, button: box.x + box.width / 2 }
+  })
+  expect(Math.abs(centers.text - centers.button)).toBeLessThan(2)
+  const detail = await (
+    await context.request.get(`/api/coupons/${coupon.id}`)
+  ).json()
+  expect(detail.coupon.used_count).toBe(1)
+  const history = await (
+    await context.request.post('/api/redemptions/search', {
+      headers,
+      data: { coupon_id: coupon.id },
+    })
+  ).json()
+  expect(history.items).toHaveLength(1)
+  expect(history.items[0].client_id).toBe(client.id)
+  await workspace
+    .getByRole('button', { name: 'Новое применение купона', exact: true })
+    .click()
+  await expect(
+    workspace.getByRole('heading', {
+      name: 'Получатель и подтверждение',
+      exact: true,
+    }),
+  ).toBeFocused()
+  await expect(workspace.getByText('Шаг 3 из 4', { exact: true })).toBeVisible()
+  await workspace
+    .getByLabel('Найти получателя скидки', { exact: true })
+    .fill('Получатель Тестовый')
+  await workspace
+    .getByRole('button', { name: 'Выбрать: Получатель Тестовый', exact: true })
+    .click()
+  await expect(workspace.getByRole('alert')).toContainText(
+    'лимит этого купона уже использован',
+  )
+  await workspace.getByRole('button', { name: 'Изменить', exact: true }).click()
+  await workspace
+    .getByRole('button', { name: '+ Добавить клиента здесь', exact: true })
+    .click()
+  const quick = workspace.getByRole('region', {
+    name: 'Новый получатель скидки',
+    exact: true,
+  })
+  await quick
+    .getByLabel('Имя / ФИО', { exact: true })
+    .fill('Новый получатель без применений')
+  await quick
+    .getByRole('button', { name: 'Сохранить и выбрать', exact: true })
+    .click()
+  await expect(
+    workspace.getByLabel('Выбранный получатель', { exact: true }),
+  ).toContainText('Новый получатель без применений')
+  await expect(single).toBeVisible()
+  await expect(single).not.toBeChecked()
+  await expect(first).not.toBeChecked()
+  await expect(workspace.getByRole('alert')).not.toBeVisible()
+  const created = await (
+    await context.request.post('/api/clients/search', {
+      headers,
+      data: { query: 'Новый получатель без применений' },
+    })
+  ).json()
+  expect(created.items).toHaveLength(1)
+  const newHistory = await (
+    await context.request.post('/api/redemptions/search', {
+      headers,
+      data: { client_id: created.items[0].id },
+    })
+  ).json()
+  expect(newHistory.items).toHaveLength(0)
+  const afterCreation = await (
+    await context.request.get(`/api/coupons/${coupon.id}`)
+  ).json()
+  expect(afterCreation.coupon.used_count).toBe(1)
+  await page.screenshot({
+    path: info.outputPath('redeem-new-recipient.png'),
+    fullPage: true,
+  })
+  await single.check()
+  await first.check()
+  await workspace
+    .getByRole('button', { name: 'Подтвердить использование', exact: true })
+    .click()
+  await expect(
+    workspace.getByText('Использование подтверждено.', { exact: true }),
+  ).toBeVisible()
+  await workspace
+    .getByRole('button', { name: '← Назад к условиям', exact: true })
+    .click()
+  await expect(
+    workspace.getByText('Купон израсходован: исчерпан общий лимит', {
+      exact: true,
+    }),
+  ).toBeVisible()
+  await workspace
+    .getByRole('button', { name: 'К результату применения', exact: true })
+    .click()
+  await expect(
+    workspace.getByRole('heading', { name: 'Купон применён', exact: true }),
+  ).toBeFocused()
+  await workspace
+    .getByRole('button', { name: 'Отменить использование', exact: true })
+    .click()
+  const reason = workspace.getByLabel('Причина отмены использования', {
+    exact: true,
+  })
+  const cancelRequests: { url: string; body: unknown }[] = []
+  let loseCancellation = true
+  await page.route('**/api/redemptions/*/cancel', async (route) => {
+    cancelRequests.push({
+      url: route.request().url(),
+      body: route.request().postDataJSON(),
+    })
+    if (loseCancellation) {
+      loseCancellation = false
+      await route.fetch()
+      await route.abort('failed')
+    } else await route.continue()
+  })
+  await workspace
+    .getByRole('button', { name: 'Подтвердить отмену', exact: true })
+    .click()
+  expect(cancelRequests).toHaveLength(0)
+  await reason.fill('Ошибочное применение: проверка отмены из результата')
+  await page.screenshot({
+    path: info.outputPath('redeem-cancel.png'),
+    fullPage: true,
+  })
+  await workspace
+    .getByRole('button', { name: 'Подтвердить отмену', exact: true })
+    .click()
+  await expect(
+    workspace.getByRole('button', { name: 'Повторить отмену', exact: true }),
+  ).toBeVisible()
+  await expect(reason).toBeDisabled()
+  await expect(
+    workspace.getByRole('button', {
+      name: 'Новое применение купона',
+      exact: true,
+    }),
+  ).toBeDisabled()
+  await expect(
+    workspace.getByRole('button', { name: '← Назад к условиям', exact: true }),
+  ).toBeDisabled()
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  await page.getByRole('button', { name: 'Применить', exact: true }).click()
+  await workspace
+    .getByRole('button', { name: 'Повторить отмену', exact: true })
+    .click()
+  await expect(
+    workspace.getByText('Использование отменено. Лимиты освобождены.', {
+      exact: true,
+    }),
+  ).toBeVisible()
+  expect(cancelRequests).toHaveLength(2)
+  await expect(
+    workspace.getByRole('heading', {
+      name: 'Использование отменено',
+      exact: true,
+    }),
+  ).toBeFocused()
+  expect(cancelRequests[0]).toEqual(cancelRequests[1])
+  await expect(
+    workspace.getByRole('button', {
+      name: 'Отменить использование',
+      exact: true,
+    }),
+  ).not.toBeVisible()
+  const afterCancellation = await (
+    await context.request.get(`/api/coupons/${coupon.id}`)
+  ).json()
+  expect(afterCancellation.coupon.used_count).toBe(1)
+  const canceledHistory = await (
+    await context.request.post('/api/redemptions/search', {
+      headers,
+      data: { coupon_id: coupon.id },
+    })
+  ).json()
+  expect(canceledHistory.items).toHaveLength(2)
+  const canceled = canceledHistory.items.find(
+    (item: { client_id: string }) => item.client_id === created.items[0].id,
+  )
+  expect(canceled).toBeDefined()
+  expect(canceled.canceled_at).not.toBeNull()
+  expect(canceled.cancel_reason).toBe(
+    'Ошибочное применение: проверка отмены из результата',
+  )
+  expect(
+    canceledHistory.items.find(
+      (item: { client_id: string }) => item.client_id === client.id,
+    ).canceled_at,
+  ).toBeNull()
+  const revoked = await context.request.post(
+    `/api/coupons/${coupon.id}/revoke`,
+    { headers, data: { reason: 'Тестовый отзыв' } },
+  )
+  expect(revoked.status()).toBe(200)
+  await workspace
+    .getByRole('button', { name: '← Назад к условиям', exact: true })
+    .click()
+  await workspace
+    .getByRole('button', { name: '← Изменить номер купона', exact: true })
+    .click()
+  await workspace
+    .getByRole('button', { name: 'Проверить купон', exact: true })
+    .click()
+  await expect(
+    workspace.getByText('Купон отозван', { exact: true }),
+  ).toBeVisible()
+  await expect(
+    workspace.getByLabel('Найти получателя скидки', { exact: true }),
+  ).not.toBeVisible()
+  await expect(
+    workspace.getByRole('button', { name: 'Выбрать получателя', exact: true }),
+  ).not.toBeVisible()
+  await page.setViewportSize({ width: 320, height: 800 })
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(320)
+})

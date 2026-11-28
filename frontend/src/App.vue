@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import CouponTemplatesPanel from './components/CouponTemplatesPanel.vue'
-import type { CouponTerms } from './coupon-terms'
+import type { IssuanceTerms } from './coupon-terms'
+import CouponRedemptionPanel from './components/CouponRedemptionPanel.vue'
 import ClientsPanel from './components/ClientsPanel.vue'
 import CouponsPanel from './components/CouponsPanel.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
@@ -11,9 +12,9 @@ type Session = {
   expires_at: string
   csrf_token: string
 }
-const section = ref<'clients' | 'coupons' | 'statistics' | 'templates'>(
-  'coupons',
-)
+const section = ref<
+  'clients' | 'coupons' | 'statistics' | 'templates' | 'redeem'
+>('coupons')
 const clientsVisited = ref(false)
 const keyboardOpen = ref(false)
 const scrollPositions: Partial<Record<typeof section.value, number>> = {}
@@ -42,13 +43,28 @@ function queueKeyboardCheck() {
   keyboardFrame = requestAnimationFrame(updateKeyboard)
 }
 const couponsPanel = ref<InstanceType<typeof CouponsPanel> | null>(null)
+const redemptionPanel = ref<InstanceType<typeof CouponRedemptionPanel> | null>(
+  null,
+)
+const redemptionPending = ref(false)
+const couponHistoryPending = ref(false)
+async function openRedemption(code?: string) {
+  if (code && !(await redemptionPanel.value?.openCode(code))) {
+    error.value =
+      'Сначала завершите отправку в разделе «Применить». Ее результат еще не подтвержден.'
+    return
+  }
+  error.value = ''
+  await selectSection('redeem')
+  if (code) await redemptionPanel.value?.focusCurrent()
+}
 async function showCoupons(usage: 'all' | 'used' | 'unused' = 'all') {
   await selectSection('coupons')
   await nextTick()
   couponsPanel.value?.showList(usage)
 }
 async function issueTemplate(
-  terms: CouponTerms,
+  terms: IssuanceTerms,
   complete: (opened: boolean) => void,
 ) {
   const opened = await couponsPanel.value?.create(terms)
@@ -57,6 +73,14 @@ async function issueTemplate(
     await nextTick()
     await couponsPanel.value?.focusEditor()
   }
+  complete(Boolean(opened))
+}
+async function templateCoupons(
+  id: string,
+  complete: (opened: boolean) => void,
+) {
+  const opened = await couponsPanel.value?.showList('all', id)
+  if (opened) await selectSection('coupons')
   complete(Boolean(opened))
 }
 function home(event: MouseEvent) {
@@ -76,6 +100,8 @@ let refreshController: AbortController | undefined
 
 function showGuest(message = '') {
   clearTimeout(expiryTimer)
+  redemptionPending.value = false
+  couponHistoryPending.value = false
   clientsVisited.value = false
   keyboardOpen.value = false
   for (const key of Object.keys(scrollPositions))
@@ -87,6 +113,8 @@ function showGuest(message = '') {
 function acceptSession(value: Session) {
   clearTimeout(expiryTimer)
   if (session.value?.user.id !== value.user.id) {
+    redemptionPending.value = false
+    couponHistoryPending.value = false
     section.value = 'coupons'
     clientsVisited.value = false
   }
@@ -214,6 +242,15 @@ onBeforeUnmount(() => {
       <nav v-if="session" class="cabinet-nav" aria-label="Разделы кабинета">
         <button
           type="button"
+          :aria-pressed="section === 'redeem'"
+          @click="selectSection('redeem')"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M8 12l3 3 5-6" /></svg
+          ><span>Применить</span>
+        </button>
+        <button
+          type="button"
           :aria-pressed="section === 'coupons'"
           @click="selectSection('coupons')"
         >
@@ -333,8 +370,22 @@ onBeforeUnmount(() => {
         ref="couponsPanel"
         :key="session.user.id"
         :csrf-token="session.csrf_token"
+        :redemption-pending="redemptionPending"
         @expired="showGuest('Сеанс завершен. Войдите снова.')"
         @templates="selectSection('templates')"
+        @redeem="openRedemption"
+        @pending="couponHistoryPending = $event"
+        @changed="redemptionPanel?.refresh()"
+      />
+      <CouponRedemptionPanel
+        v-show="section === 'redeem'"
+        ref="redemptionPanel"
+        :key="session.user.id"
+        :csrf-token="session.csrf_token"
+        :blocked="couponHistoryPending"
+        @pending="redemptionPending = $event"
+        @changed="couponsPanel?.refreshUsage()"
+        @expired="showGuest('Сеанс завершен. Войдите снова.')"
       />
       <CouponTemplatesPanel
         v-show="section === 'templates'"
@@ -342,6 +393,7 @@ onBeforeUnmount(() => {
         :csrf-token="session.csrf_token"
         :active="section === 'templates'"
         @issue="issueTemplate"
+        @coupons="templateCoupons"
         @expired="showGuest('Сеанс завершен. Войдите снова.')"
       />
       <ClientsPanel

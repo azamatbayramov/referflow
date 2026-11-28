@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test, type Page, type BrowserContext } from '@playwright/test'
-import { manage } from './helpers'
+import { manage, openRedemptionFromCoupon, startNewUse } from './helpers'
 const single = 'Подтверждаю: на этот фактический прием применяется один купон'
 const first =
   'Подтверждаю: это первое посещение этого специалиста с учетом прежних приемов'
@@ -52,23 +52,17 @@ async function statistics(
 }
 async function chooseClient(page: Page) {
   await page.getByRole('button', { name: 'Использовать', exact: true }).click()
-  const form = page.getByRole('region', {
-    name: 'Использовать купон',
-    exact: true,
-  })
+  const form = await openRedemptionFromCoupon(page)
   await form
     .getByLabel('Найти получателя скидки', { exact: true })
     .fill('Клиент пилота')
-  await form.getByRole('button', { name: 'Найти', exact: true }).click()
-  await expect(form.locator('#redemption-client option')).toHaveCount(2)
-  const id = await form
-    .locator('#redemption-client option')
-    .nth(1)
-    .getAttribute('value')
-  await form.getByLabel('Получатель скидки', { exact: true }).selectOption(id!)
+  await form
+    .getByRole('button', { name: 'Выбрать: Клиент пилота', exact: true })
+    .click()
   return form
 }
 async function cancelFirst(page: Page, reason: string) {
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
   await page.getByRole('button', { name: 'История', exact: true }).click()
   const history = page.getByRole('region', {
     name: 'История этого купона',
@@ -166,6 +160,7 @@ test('pilot workflow records only coupon uses, counts unique cards and preserves
   ).items[0]
   form = await chooseClient(page)
   for (let i = 0; i < 2; i++) {
+    if (i > 0) await startNewUse(form, 'Клиент пилота')
     await expect(form.getByLabel(single, { exact: true })).not.toBeChecked()
     await form.getByLabel(single, { exact: true }).check()
     await form
@@ -175,6 +170,7 @@ test('pilot workflow records only coupon uses, counts unique cards and preserves
       form.getByText('Использование подтверждено.', { exact: true }),
     ).toBeVisible()
   }
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
   await page.getByRole('button', { name: 'История', exact: true }).click()
   await page.locator('.coupon-revoke > summary').click()
   await page

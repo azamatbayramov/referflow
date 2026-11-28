@@ -24,7 +24,7 @@ const props = defineProps<{ csrfToken: string; active: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 const items = ref<Client[]>([])
 const query = ref('')
-const state = ref('active')
+const showArchived = ref(false)
 const offset = ref(0)
 const hasMore = ref(false)
 const loading = ref(false)
@@ -32,6 +32,7 @@ const error = ref('')
 const notice = ref('')
 const form = ref(false)
 const selected = ref<Client | null>(null)
+const editingField = ref<'name' | 'phone' | null>(null)
 const name = ref('')
 const phone = ref('')
 const busy = ref(false)
@@ -100,7 +101,11 @@ async function load(reset = true) {
   try {
     const page = await api(
       '/search',
-      { query: query.value, state: state.value, offset: requestedOffset },
+      {
+        query: query.value,
+        state: showArchived.value ? 'all' : 'active',
+        offset: requestedOffset,
+      },
       'POST',
       controller.signal,
     )
@@ -123,6 +128,7 @@ function resetForm() {
   duplicateController?.abort()
   clearTimeout(duplicateTimer)
   selected.value = null
+  editingField.value = null
   name.value = ''
   phone.value = ''
   matches.value = []
@@ -159,6 +165,7 @@ async function open(client: Client) {
     const detail = await api(`/${client.id}`, undefined, 'GET')
     if (!alive) return
     selected.value = detail.client
+    editingField.value = null
     name.value = detail.client.name
     phone.value = detail.client.phone
     events.value = detail.events
@@ -169,7 +176,6 @@ async function open(client: Client) {
     frozenCreate.value = undefined
     form.value = true
     await focusEditor()
-    void duplicates()
   } catch (e) {
     if (alive)
       error.value =
@@ -177,6 +183,26 @@ async function open(client: Client) {
   } finally {
     if (alive) busy.value = false
   }
+}
+async function editField(field: 'name' | 'phone') {
+  if (!selected.value || busy.value || historyPending.value) return
+  name.value = selected.value.name
+  phone.value = selected.value.phone
+  editingField.value = field
+  matches.value = []
+  acknowledge.value = false
+  error.value = ''
+  notice.value = ''
+  await nextTick()
+  document.getElementById(`client-${field}`)?.focus()
+}
+function cancelEdit() {
+  if (busy.value || historyPending.value) return
+  duplicateController?.abort()
+  clearTimeout(duplicateTimer)
+  editingField.value = null
+  matches.value = []
+  error.value = ''
 }
 async function close() {
   if (busy.value || frozenCreate.value || historyPending.value) return
@@ -226,13 +252,19 @@ async function duplicates() {
   }
 }
 async function save() {
-  if (busy.value) return
+  if (
+    busy.value ||
+    historyPending.value ||
+    (selected.value && !editingField.value)
+  )
+    return
   error.value = ''
   notice.value = ''
   if (!name.value.trim()) {
     error.value = 'Укажите имя клиента.'
     return
   }
+  clearTimeout(duplicateTimer)
   busy.value = true
   try {
     if (!frozenCreate.value) {
@@ -280,7 +312,13 @@ async function save() {
   }
 }
 async function archive() {
-  if (!selected.value || busy.value) return
+  if (
+    !selected.value ||
+    busy.value ||
+    historyPending.value ||
+    editingField.value
+  )
+    return
   busy.value = true
   error.value = ''
   try {
@@ -371,12 +409,14 @@ onBeforeUnmount(() => {
               Найти
             </button>
           </div>
-          <label for="client-state">Показать</label
-          ><select id="client-state" v-model="state" @change="load()">
-            <option value="active">Активные</option>
-            <option value="archived">Архив</option>
-            <option value="all">Все клиенты</option>
-          </select>
+          <label class="check-label archive-filter" for="client-state"
+            ><input
+              id="client-state"
+              v-model="showArchived"
+              type="checkbox"
+              @change="load()"
+            /><span>Архивированные</span></label
+          >
         </form>
         <p v-if="loading" class="muted" role="status">Загружаем клиентов…</p>
         <p v-else-if="!items.length" class="empty-clients">
@@ -435,32 +475,129 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <p v-if="selected?.archived" class="muted">Карточка в архиве.</p>
-        <form :aria-busy="busy" @submit.prevent="save">
-          <label for="client-name">Имя / ФИО</label
-          ><input
-            id="client-name"
-            v-model="name"
-            required
-            maxlength="120"
-            autocomplete="off"
-            :disabled="busy || !!frozenCreate"
-            @input="changed"
-          />
-          <label for="client-phone"
-            >Телефон <span class="muted">(необязательно)</span></label
-          ><input
-            id="client-phone"
-            v-model="phone"
-            type="tel"
-            maxlength="40"
-            autocomplete="off"
-            :disabled="busy || !!frozenCreate"
-            aria-describedby="phone-help"
-            @input="changed"
-          />
-          <p id="phone-help" class="field-help">
-            От 7 до 15 цифр. Общий номер у родственников допустим.
-          </p>
+        <dl v-if="selected" class="client-profile">
+          <div v-for="field in ['name', 'phone'] as const" :key="field">
+            <dt>
+              <label v-if="editingField === field" :for="`client-${field}`">
+                {{ field === 'name' ? 'Имя / ФИО' : 'Телефон (необязательно)' }}
+              </label>
+              <template v-else>{{
+                field === 'name' ? 'Имя / ФИО' : 'Телефон'
+              }}</template>
+            </dt>
+            <dd :class="{ 'is-editing': editingField === field }">
+              <template v-if="editingField === field">
+                <input
+                  v-if="field === 'name'"
+                  id="client-name"
+                  v-model="name"
+                  form="client-edit-form"
+                  required
+                  maxlength="120"
+                  autocomplete="off"
+                  :disabled="busy || historyPending"
+                  @input="changed"
+                />
+                <template v-else>
+                  <input
+                    id="client-phone"
+                    v-model="phone"
+                    form="client-edit-form"
+                    type="tel"
+                    maxlength="40"
+                    autocomplete="off"
+                    aria-describedby="phone-help"
+                    :disabled="busy || historyPending"
+                    @input="changed"
+                  />
+                  <p id="phone-help" class="field-help">
+                    От 7 до 15 цифр. Общий номер у родственников допустим.
+                  </p>
+                </template>
+                <div class="client-inline-actions">
+                  <button
+                    class="primary"
+                    type="submit"
+                    form="client-edit-form"
+                    :disabled="busy || historyPending"
+                  >
+                    {{ busy ? 'Сохраняем…' : 'Сохранить изменение' }}
+                  </button>
+                  <button
+                    class="secondary"
+                    type="button"
+                    :disabled="busy || historyPending"
+                    @click="cancelEdit"
+                  >
+                    Отмена
+                  </button>
+                </div>
+              </template>
+              <span v-else>{{ selected[field] || 'Телефон не указан' }}</span>
+              <button
+                v-if="editingField !== field"
+                class="field-edit-button"
+                type="button"
+                :aria-label="
+                  field === 'name' ? 'Изменить имя' : 'Изменить телефон'
+                "
+                :disabled="busy || historyPending || !!editingField"
+                @click="editField(field)"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="20"
+                  height="20"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </button>
+            </dd>
+          </div>
+        </dl>
+        <form
+          v-if="!selected || editingField"
+          id="client-edit-form"
+          class="client-field-editor"
+          :aria-busy="busy"
+          @submit.prevent="save"
+        >
+          <template v-if="!selected">
+            <label for="client-name">Имя / ФИО</label
+            ><input
+              id="client-name"
+              v-model="name"
+              required
+              maxlength="120"
+              autocomplete="off"
+              :disabled="busy || !!frozenCreate || historyPending"
+              @input="changed"
+            />
+          </template>
+          <template v-if="!selected">
+            <label for="client-phone"
+              >Телефон <span class="muted">(необязательно)</span></label
+            ><input
+              id="client-phone"
+              v-model="phone"
+              type="tel"
+              maxlength="40"
+              autocomplete="off"
+              :disabled="busy || !!frozenCreate || historyPending"
+              aria-describedby="phone-help"
+              @input="changed"
+            />
+            <p id="phone-help" class="field-help">
+              От 7 до 15 цифр. Общий номер у родственников допустим.
+            </p>
+          </template>
           <div v-if="matches.length" class="duplicate-box">
             <h4>Похожие карточки</h4>
             <p>Убедитесь, что этот человек еще не добавлен.</p>
@@ -489,7 +626,12 @@ onBeforeUnmount(() => {
             Если ответ не пришел, повторите сохранение. Данные отправки
             сохранены до закрытия формы.
           </p>
-          <button class="primary" type="submit" :disabled="busy">
+          <button
+            v-if="!selected"
+            class="primary"
+            type="submit"
+            :disabled="busy || historyPending"
+          >
             {{
               busy
                 ? 'Сохраняем…'
@@ -503,7 +645,7 @@ onBeforeUnmount(() => {
           ><button
             class="secondary archive-button"
             type="button"
-            :disabled="busy"
+            :disabled="busy || historyPending || !!editingField"
             @click="archive"
           >
             {{ selected.archived ? 'Вернуть из архива' : 'В архив' }}
@@ -530,14 +672,6 @@ onBeforeUnmount(() => {
           />
         </template>
       </section>
-      <div v-else class="client-editor editor-empty">
-        <p class="eyebrow">КЛИЕНТЫ ПОД РУКОЙ</p>
-        <h3>Найдите карточку<br />или добавьте новую.</h3>
-        <p class="muted">
-          Сначала проверьте поиск — так история человека останется в одной
-          карточке.
-        </p>
-      </div>
     </div>
   </section>
 </template>

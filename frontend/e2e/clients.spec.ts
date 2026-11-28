@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 import { manage } from './helpers'
 async function login(page: Page) {
@@ -28,7 +28,7 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   page,
   context,
   baseURL,
-}) => {
+}, info) => {
   await login(page)
   await page.getByRole('button', { name: 'Добавить клиента' }).click()
   await page.getByLabel('Имя / ФИО').fill('Анна Тестовая')
@@ -52,12 +52,50 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   ).json()
   expect(before.items).toHaveLength(1)
   const id = before.items[0].id
+  await expect(page.getByLabel('Имя / ФИО')).not.toBeVisible()
+  await expect(page.getByLabel('Телефон (необязательно)')).not.toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('client-readonly.png'),
+    fullPage: true,
+  })
+  await page.getByRole('button', { name: 'Изменить имя', exact: true }).click()
+  await expect(
+    page.locator('.client-profile > div').first().getByLabel('Имя / ФИО'),
+  ).toBeFocused()
+  await expect(page.getByLabel('Телефон (необязательно)')).not.toBeVisible()
   await page.getByLabel('Имя / ФИО').fill('Анна Исправленная')
+  await page.screenshot({
+    path: info.outputPath('client-inline-name.png'),
+    fullPage: true,
+  })
+  await page
+    .getByRole('button', { name: 'Сохранить изменение', exact: true })
+    .click()
+  await expect(page.getByLabel('Имя / ФИО')).not.toBeVisible()
+  const renamed = await (await context.request.get(`/api/clients/${id}`)).json()
+  expect(renamed.client.name).toBe('Анна Исправленная')
+  expect(renamed.client.phone).toBe(before.items[0].phone)
+  await page
+    .getByRole('button', { name: 'Изменить телефон', exact: true })
+    .click()
+  await expect(
+    page
+      .locator('.client-profile > div')
+      .nth(1)
+      .getByLabel('Телефон (необязательно)'),
+  ).toBeFocused()
+  await expect(page.getByLabel('Имя / ФИО')).not.toBeVisible()
   await page.getByLabel('Телефон (необязательно)').fill('+7 900 000 00 02')
   await page
-    .getByRole('button', { name: 'Сохранить карточку', exact: true })
+    .getByRole('button', { name: 'Сохранить изменение', exact: true })
     .click()
-  await expect(page.getByLabel('Имя / ФИО')).toHaveValue('Анна Исправленная')
+  await expect(page.getByLabel('Имя / ФИО')).not.toBeVisible()
+  await page.getByRole('button', { name: 'Изменить имя', exact: true }).click()
+  await page.getByLabel('Имя / ФИО').fill('Не сохранять')
+  await page.getByRole('button', { name: 'Отмена', exact: true }).click()
+  await expect(
+    page.getByRole('region', { name: 'Карточка клиента', exact: true }),
+  ).toContainText(renamed.client.name)
   await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
   await page.getByLabel('Поиск по имени или телефону').fill('9000000002')
   await page.getByRole('button', { name: 'Найти', exact: true }).click()
@@ -66,20 +104,50 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   expect(after.client.name).toBe('Анна Исправленная')
   expect(after.events.map((e: { action: string }) => e.action)).toEqual([
     'updated',
+    'updated',
     'created',
   ])
   await page.getByRole('button', { name: 'В архив', exact: true }).click()
   await expect(
     page.getByText('Статус карточки изменен.', { exact: true }),
   ).toBeVisible()
-  await page.getByLabel('Показать', { exact: true }).selectOption('archived')
+  const control = await context.request.post('/api/clients', {
+    headers: { ...headers, 'Idempotency-Key': randomUUID() },
+    data: { name: 'Контрольный активный' },
+  })
+  expect(control.status()).toBe(201)
+  await page.getByLabel('Поиск по имени или телефону').fill('')
+  const archived = page.getByRole('checkbox', {
+    name: 'Архивированные',
+    exact: true,
+  })
+  await expect(archived).not.toBeChecked()
+  await page.getByRole('button', { name: 'Найти', exact: true }).click()
+  await expect(
+    page.getByRole('button', { name: /Контрольный активный.*Открыть/ }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: /Анна Исправленная.*В архиве/ }),
+  ).not.toBeVisible()
+  await archived.check()
+  await expect(
+    page.getByRole('button', { name: /Контрольный активный.*Открыть/ }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: /Анна Исправленная.*В архиве/ }),
+  ).toBeVisible()
+  await archived.uncheck()
+  await expect(
+    page.getByRole('button', { name: /Анна Исправленная.*В архиве/ }),
+  ).not.toBeVisible()
+  await archived.check()
   await page
     .getByRole('button', { name: /Анна Исправленная.*В архиве/ })
     .click()
   await page
     .getByRole('button', { name: 'Вернуть из архива', exact: true })
     .click()
-  await page.getByLabel('Показать', { exact: true }).selectOption('active')
+  await archived.uncheck()
   await page.getByRole('button', { name: 'Добавить клиента' }).click()
   await page.getByLabel('Имя / ФИО').fill('Другой Тестовый')
   await page.getByLabel('Телефон (необязательно)').fill('+7 (900) 000-00-02')
