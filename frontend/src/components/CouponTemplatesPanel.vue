@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import CouponTermsFields from './CouponTermsFields.vue'
+import EmptyState from './EmptyState.vue'
 import {
   copyTerms,
   emptyTerms,
@@ -288,10 +289,12 @@ onBeforeUnmount(() => {
       </form>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="loading" role="status">Загружаем шаблоны…</p>
-      <div v-else-if="!items.length" class="workspace-empty">
-        <h3>Шаблоны не найдены</h3>
-        <p>Создайте шаблон или измените поиск.</p>
-      </div>
+      <EmptyState
+        v-else-if="!items.length"
+        kind="template"
+        title="Шаблоны не найдены"
+        description="Создайте шаблон или измените поиск."
+      />
       <ul class="template-list">
         <li
           v-for="t in items"
@@ -333,9 +336,12 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </div>
-          <p>
-            {{ t.value.replace(/\.00$/, '').replace('.', ',') }}
-            {{ t.discount_type === 'percent' ? '%' : '₽' }} ·
+          <p class="template-offer">
+            <strong
+              >{{ t.value.replace(/\.00$/, '').replace('.', ',') }}
+              {{ t.discount_type === 'percent' ? '%' : '₽' }}</strong
+            >
+            ·
             {{
               t.first_visit_only ? 'Только первое посещение' : 'Любые посещения'
             }}

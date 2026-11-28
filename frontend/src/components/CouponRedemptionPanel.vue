@@ -164,6 +164,16 @@ onBeforeUnmount(() => {
           : '← Изменить номер купона'
       }}
     </button>
+    <div class="redemption-progress" aria-hidden="true">
+      <span
+        v-for="(step, index) in ['input', 'details', 'recipient', 'result']"
+        :key="step"
+        :class="{
+          'is-complete':
+            index <= ['input', 'details', 'recipient', 'result'].indexOf(stage),
+        }"
+      ></span>
+    </div>
     <div class="workspace-heading">
       <p class="eyebrow">
         Шаг
