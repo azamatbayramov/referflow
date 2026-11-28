@@ -2,6 +2,7 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import RedemptionHistory from './RedemptionHistory.vue'
 import EmptyState from './EmptyState.vue'
+import LoadFailure from './LoadFailure.vue'
 
 type Client = {
   id: string
@@ -29,6 +30,8 @@ const showArchived = ref(false)
 const offset = ref(0)
 const hasMore = ref(false)
 const loading = ref(false)
+const loadError = ref('')
+let retryReset = true
 const error = ref('')
 const notice = ref('')
 const form = ref(false)
@@ -97,7 +100,9 @@ async function load(reset = true) {
   const controller = new AbortController()
   searchController = controller
   loading.value = true
-  error.value = ''
+  if (!form.value) error.value = ''
+  loadError.value = ''
+  retryReset = reset
   const requestedOffset = reset ? 0 : offset.value + 50
   try {
     const page = await api(
@@ -116,7 +121,7 @@ async function load(reset = true) {
     hasMore.value = page.has_more
   } catch (e) {
     if (alive && !controller.signal.aborted)
-      error.value =
+      loadError.value =
         e instanceof Error ? e.message : 'Не удалось загрузить клиентов.'
   } finally {
     if (alive && !controller.signal.aborted) loading.value = false
@@ -421,6 +426,11 @@ onBeforeUnmount(() => {
           >
         </form>
         <p v-if="loading" class="muted" role="status">Загружаем клиентов…</p>
+        <LoadFailure
+          v-else-if="loadError"
+          :message="loadError"
+          @retry="load(retryReset)"
+        />
         <EmptyState
           v-else-if="!items.length"
           kind="client"
@@ -431,7 +441,7 @@ onBeforeUnmount(() => {
               : 'Здесь появятся карточки ваших клиентов.'
           "
         />
-        <ul class="client-rows">
+        <ul v-if="!loading && !loadError" class="client-rows">
           <li v-for="client in items" :key="client.id">
             <button
               type="button"
@@ -451,7 +461,7 @@ onBeforeUnmount(() => {
           </li>
         </ul>
         <button
-          v-if="hasMore"
+          v-if="hasMore && !loading && !loadError"
           class="secondary"
           type="button"
           :disabled="loading"

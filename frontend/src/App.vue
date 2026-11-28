@@ -6,6 +6,7 @@ import CouponRedemptionPanel from './components/CouponRedemptionPanel.vue'
 import ClientsPanel from './components/ClientsPanel.vue'
 import CouponsPanel from './components/CouponsPanel.vue'
 import StatisticsPanel from './components/StatisticsPanel.vue'
+import CabinetNavigation from './components/CabinetNavigation.vue'
 
 type Session = {
   user: { id: string; login: string; name: string }
@@ -93,6 +94,21 @@ const state = ref<'loading' | 'unavailable' | 'guest' | 'member'>('loading')
 const session = ref<Session | null>(null)
 const loginName = ref('')
 const password = ref('')
+const passwordVisible = ref(false)
+const accountMenu = ref<HTMLDetailsElement | null>(null)
+function closeAccount(event: Event) {
+  if (event instanceof KeyboardEvent && event.key !== 'Escape') return
+  if (
+    event instanceof PointerEvent &&
+    accountMenu.value?.contains(event.target as Node)
+  )
+    return
+  if (accountMenu.value?.open) {
+    accountMenu.value.open = false
+    if (event instanceof KeyboardEvent)
+      accountMenu.value.querySelector('summary')?.focus()
+  }
+}
 const busy = ref(false)
 const error = ref('')
 let expiryTimer: ReturnType<typeof setTimeout> | undefined
@@ -108,6 +124,7 @@ function showGuest(message = '') {
     delete scrollPositions[key as typeof section.value]
   session.value = null
   state.value = 'guest'
+  passwordVisible.value = false
   error.value = message
 }
 function acceptSession(value: Session) {
@@ -213,6 +230,8 @@ onMounted(() => {
   window.visualViewport?.addEventListener('resize', queueKeyboardCheck)
   document.addEventListener('focusin', queueKeyboardCheck)
   document.addEventListener('focusout', queueKeyboardCheck)
+  document.addEventListener('pointerdown', closeAccount)
+  document.addEventListener('keydown', closeAccount)
 })
 onBeforeUnmount(() => {
   refreshController?.abort()
@@ -221,6 +240,8 @@ onBeforeUnmount(() => {
   window.visualViewport?.removeEventListener('resize', queueKeyboardCheck)
   document.removeEventListener('focusin', queueKeyboardCheck)
   document.removeEventListener('focusout', queueKeyboardCheck)
+  document.removeEventListener('pointerdown', closeAccount)
+  document.removeEventListener('keydown', closeAccount)
   window.removeEventListener('focus', refresh)
 })
 </script>
@@ -240,59 +261,7 @@ onBeforeUnmount(() => {
           >referflow</span
         ></a
       >
-      <nav v-if="session" class="cabinet-nav" aria-label="Разделы кабинета">
-        <button
-          type="button"
-          :aria-pressed="section === 'redeem'"
-          @click="selectSection('redeem')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M8 12l3 3 5-6" /></svg
-          ><span>Применить</span>
-        </button>
-        <button
-          type="button"
-          :aria-pressed="section === 'coupons'"
-          @click="selectSection('coupons')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 5h16v5a2 2 0 0 0 0 4v5H4v-5a2 2 0 0 0 0-4V5Z" />
-            <path d="M9 5v14" stroke-dasharray="2 3" /></svg
-          ><span>Купоны</span>
-        </button>
-        <button
-          type="button"
-          :aria-pressed="section === 'templates'"
-          @click="selectSection('templates')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="7" y="7" width="13" height="14" rx="2" />
-            <path d="M16 7V3H3v14h4M11 12h5m-5 4h5" /></svg
-          ><span>Шаблоны</span>
-        </button>
-        <button
-          type="button"
-          :aria-pressed="section === 'clients'"
-          @click="selectSection('clients')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="9" cy="8" r="3" />
-            <path
-              d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6m2 4a5 5 0 0 1 3 5"
-            /></svg
-          ><span>Клиенты</span>
-        </button>
-        <button
-          type="button"
-          :aria-pressed="section === 'statistics'"
-          @click="selectSection('statistics')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 3v18h17M9 17v-5m5 5V8m5 9V4" /></svg
-          ><span>Статистика</span>
-        </button>
-      </nav>
-      <details v-if="session" class="account-menu">
+      <details v-if="session" ref="accountMenu" class="account-menu">
         <summary>
           <span class="account-avatar" aria-hidden="true">{{
             session.user.name.slice(0, 1).toUpperCase()
@@ -313,6 +282,11 @@ onBeforeUnmount(() => {
       </details>
       <span v-else class="header-note">Кабинет специалиста</span>
     </header>
+    <CabinetNavigation
+      v-if="session"
+      :active="section"
+      @select="selectSection"
+    />
     <main
       v-if="state === 'loading'"
       id="main-content"
@@ -373,17 +347,27 @@ onBeforeUnmount(() => {
             :disabled="busy"
             :aria-describedby="error ? 'login-error' : undefined"
           />
-          <label for="password">Пароль</label
-          ><input
-            id="password"
-            v-model="password"
-            name="password"
-            type="password"
-            autocomplete="current-password"
-            required
-            :disabled="busy"
-            :aria-describedby="error ? 'login-error' : undefined"
-          />
+          <label for="password">Пароль</label>
+          <div class="password-field">
+            <input
+              id="password"
+              v-model="password"
+              name="password"
+              :type="passwordVisible ? 'text' : 'password'"
+              autocomplete="current-password"
+              required
+              :disabled="busy"
+              :aria-describedby="error ? 'login-error' : undefined"
+            /><button
+              class="password-toggle"
+              type="button"
+              :aria-pressed="passwordVisible"
+              :disabled="busy"
+              @click="passwordVisible = !passwordVisible"
+            >
+              {{ passwordVisible ? 'Скрыть' : 'Показать' }}
+            </button>
+          </div>
           <p v-if="error" id="login-error" class="error" role="alert">
             {{ error }}
           </p>

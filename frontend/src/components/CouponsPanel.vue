@@ -10,6 +10,8 @@ import {
 import CouponShare from './CouponShare.vue'
 import RedemptionHistory from './RedemptionHistory.vue'
 import EmptyState from './EmptyState.vue'
+import CouponDraftReview from './CouponDraftReview.vue'
+import LoadFailure from './LoadFailure.vue'
 
 type Input = ReturnType<typeof emptyTerms> & {
   referrer_client_id: string | null
@@ -65,7 +67,13 @@ const usageRevision = ref(0)
 const tab = ref<'use' | 'share' | 'history'>('use')
 const usePending = computed(() => !!props.redemptionPending)
 const historyPending = ref(false)
-watch(historyPending, (value) => emit('pending', value))
+const frozenRevoke = ref<string | null>(null)
+watch(
+  () => historyPending.value || frozenRevoke.value !== null,
+  (value) => emit('pending', value),
+)
+const loadError = ref('')
+let retryReset = true
 const listTitle = ref<HTMLElement | null>(null)
 let listScroll = 0
 const filterCount = computed(
@@ -129,7 +137,7 @@ async function api(
       response.status === 400
         ? path.endsWith('/revoke')
           ? 'Укажите причину отзыва (1–500 символов).'
-          : 'Проверьте номер, номинал, лимиты и срок купона.'
+          : 'Проверьте скидку, лимиты и срок. Если выбран шаблон или клиент, убедитесь, что он не в архиве.'
         : response.status === 429
           ? 'Слишком много запросов. Подождите минуту.'
           : response.status === 404
@@ -151,7 +159,9 @@ async function load(reset = true) {
   const controller = new AbortController()
   listController = controller
   loading.value = true
-  error.value = ''
+  if (!form.value && !selected.value) error.value = ''
+  loadError.value = ''
+  retryReset = reset
   const next = reset ? 0 : offset.value + 50
   try {
     const page = await api(
@@ -172,7 +182,7 @@ async function load(reset = true) {
     hasMore.value = page.has_more
   } catch (e) {
     if (alive && !controller.signal.aborted)
-      error.value =
+      loadError.value =
         e instanceof Error ? e.message : 'Не удалось загрузить купоны.'
   } finally {
     if (alive && !controller.signal.aborted) loading.value = false
@@ -185,7 +195,13 @@ async function focusEditor() {
   editor.value?.scrollIntoView({ block: 'start' })
 }
 async function create(terms?: IssuanceTerms) {
-  if (busy.value || frozen.value || usePending.value || historyPending.value)
+  if (
+    busy.value ||
+    frozen.value ||
+    frozenRevoke.value !== null ||
+    usePending.value ||
+    historyPending.value
+  )
     return
   listScroll = window.scrollY
   clientController?.abort()
@@ -250,6 +266,7 @@ async function open(c: Coupon) {
   if (
     busy.value ||
     frozen.value ||
+    frozenRevoke.value !== null ||
     ((usePending.value || historyPending.value) && selected.value?.id !== c.id)
   )
     return
@@ -328,16 +345,25 @@ async function save() {
   }
 }
 async function revoke() {
-  if (!selected.value || busy.value || !confirmRevoke.value) return
+  if (
+    !selected.value ||
+    busy.value ||
+    !confirmRevoke.value ||
+    historyPending.value ||
+    usePending.value
+  )
+    return
   busy.value = true
   error.value = ''
   notice.value = ''
   try {
+    frozenRevoke.value ??= reason.value.trim()
     const c = await api(`/coupons/${selected.value.id}/revoke`, {
-      reason: reason.value,
+      reason: frozenRevoke.value,
     })
     if (!alive) return
     selected.value = c
+    frozenRevoke.value = null
     await load()
     busy.value = false
     const previousTab = tab.value
@@ -346,9 +372,12 @@ async function revoke() {
     notice.value = 'Купон окончательно отозван.'
     emit('changed')
   } catch (e) {
-    if (alive)
+    if (alive) {
+      if (e instanceof ApiError && [400, 404].includes(e.status))
+        frozenRevoke.value = null
       error.value =
         e instanceof Error ? e.message : 'Не удалось отозвать купон.'
+    }
   } finally {
     if (alive) busy.value = false
   }
@@ -362,6 +391,11 @@ async function refreshUsage() {
     selected.value = detail.coupon
     events.value = detail.events
     usageRevision.value++
+    if (frozenRevoke.value !== null && detail.coupon.revoked_at) {
+      frozenRevoke.value = null
+      error.value = ''
+      notice.value = 'Купон окончательно отозван.'
+    }
     await load()
   } catch (e) {
     if (alive)
@@ -376,7 +410,13 @@ function historyChanged() {
   emit('changed')
 }
 async function close() {
-  if (busy.value || frozen.value || usePending.value || historyPending.value)
+  if (
+    busy.value ||
+    frozen.value ||
+    frozenRevoke.value !== null ||
+    usePending.value ||
+    historyPending.value
+  )
     return
   clientController?.abort()
   clientLoading.value = false
@@ -390,7 +430,13 @@ async function close() {
   window.scrollTo({ top: listScroll })
 }
 async function showList(nextUsage: 'all' | 'used' | 'unused', source = '') {
-  if (busy.value || frozen.value || usePending.value || historyPending.value)
+  if (
+    busy.value ||
+    frozen.value ||
+    frozenRevoke.value !== null ||
+    usePending.value ||
+    historyPending.value
+  )
     return
   await close()
   usage.value = nextUsage
@@ -438,6 +484,32 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
+      <details class="workflow-guide">
+        <summary>Как работает рекомендация</summary>
+        <ol>
+          <li>
+            <strong>Выдайте купон</strong
+            ><span
+              >Задайте скидку и передайте клиенту ссылку, QR или бумажную
+              карточку.</span
+            >
+          </li>
+          <li>
+            <strong>Клиент поделится им</strong
+            ><span
+              >Купон можно передать близкому. Бумажная и цифровая версии
+              используют одни лимиты.</span
+            >
+          </li>
+          <li>
+            <strong>Подтвердите применение</strong
+            ><span
+              >После реального посещения проверьте номер, выберите получателя и
+              подтвердите условия.</span
+            >
+          </li>
+        </ol>
+      </details>
       <form class="coupon-search-bar" role="search" @submit.prevent="load()">
         <label class="sr-only" for="coupon-search">Номер купона</label
         ><input
@@ -483,6 +555,11 @@ onBeforeUnmount(() => {
       </details>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="loading" role="status" class="muted">Загружаем купоны…</p>
+      <LoadFailure
+        v-else-if="loadError"
+        :message="loadError"
+        @retry="load(retryReset)"
+      />
       <EmptyState
         v-else-if="!items.length"
         :title="
@@ -496,7 +573,7 @@ onBeforeUnmount(() => {
             : 'Задайте скидку и передайте клиенту ссылку или бумажный купон.'
         "
       />
-      <ul class="client-rows coupon-list">
+      <ul v-if="!loading && !loadError" class="client-rows coupon-list">
         <li v-for="c in items" :key="c.id">
           <button type="button" :disabled="busy" @click="open(c)">
             <span class="coupon-list-main"
@@ -512,7 +589,7 @@ onBeforeUnmount(() => {
         </li>
       </ul>
       <button
-        v-if="hasMore"
+        v-if="hasMore && !loading && !loadError"
         class="secondary"
         type="button"
         :disabled="loading"
@@ -530,7 +607,13 @@ onBeforeUnmount(() => {
       <button
         class="text-button back-button"
         type="button"
-        :disabled="busy || !!frozen || usePending || historyPending"
+        :disabled="
+          busy ||
+          !!frozen ||
+          frozenRevoke !== null ||
+          usePending ||
+          historyPending
+        "
         @click="close"
       >
         ← Назад к купонам
@@ -545,9 +628,9 @@ onBeforeUnmount(() => {
       <div v-if="form" class="coupon-create-card">
         <form v-if="form" :aria-busy="busy" @submit.prevent="save">
           <fieldset class="coupon-fields" :disabled="busy || !!frozen">
-            <p class="field-help">
-              Номер присвоится автоматически. По умолчанию — один раз на
-              клиента.
+            <p class="form-introduction">
+              Один купон — одна ссылка и номер. Сначала задайте условия, затем
+              передайте его клиенту.
             </p>
             <div class="template-suggestions">
               <h4>Часто используемые шаблоны</h4>
@@ -611,9 +694,11 @@ onBeforeUnmount(() => {
               </select>
             </details>
           </fieldset>
-          <p v-if="frozen" class="field-help">
-            Повторная отправка сохранит один купон. После закрытия формы сначала
-            проверьте поиск.
+          <CouponDraftReview :terms="frozen ?? draft" />
+          <p v-if="frozen && !busy" class="operation-note" role="status">
+            Результат отправки еще не подтвержден. Повторите с теми же данными —
+            второй купон не создастся. После перезагрузки сначала проверьте
+            поиск.
           </p>
           <button class="primary" :disabled="busy || clientLoading">
             {{
@@ -687,7 +772,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="primary"
-            :disabled="historyPending"
+            :disabled="historyPending || frozenRevoke !== null"
             @click="emit('redeem', selected.code)"
           >
             Применить этот купон
@@ -699,15 +784,17 @@ onBeforeUnmount(() => {
           :coupon="selected"
         />
         <div v-show="tab === 'history'" class="coupon-action-card">
-          <RedemptionHistory
-            :coupon-id="selected.id"
-            :csrf-token="csrfToken"
-            :refresh-token="usageRevision"
-            title="История этого купона"
-            @pending="historyPending = $event"
-            @expired="emit('expired')"
-            @changed="historyChanged"
-          />
+          <fieldset class="history-controls" :disabled="frozenRevoke !== null">
+            <RedemptionHistory
+              :coupon-id="selected.id"
+              :csrf-token="csrfToken"
+              :refresh-token="usageRevision"
+              title="История этого купона"
+              @pending="historyPending = $event"
+              @expired="emit('expired')"
+              @changed="historyChanged"
+            />
+          </fieldset>
           <details class="client-history">
             <summary>Выдача и отзыв</summary>
             <p v-if="selected.referrer_name">
@@ -738,20 +825,32 @@ onBeforeUnmount(() => {
                 v-model="reason"
                 required
                 maxlength="500"
-                :disabled="busy"
+                :disabled="busy || frozenRevoke !== null || historyPending"
               /><label class="check-label"
                 ><input
                   v-model="confirmRevoke"
                   type="checkbox"
                   required
-                  :disabled="busy"
+                  :disabled="busy || frozenRevoke !== null || historyPending"
                 />Понимаю, что отзыв окончательный</label
               ><button
                 class="secondary danger-text"
-                :disabled="busy || !confirmRevoke"
+                :disabled="
+                  busy || !confirmRevoke || historyPending || usePending
+                "
               >
-                Отозвать купон
+                {{
+                  frozenRevoke !== null ? 'Повторить отзыв' : 'Отозвать купон'
+                }}
               </button>
+              <p
+                v-if="frozenRevoke !== null && !busy"
+                class="operation-note"
+                role="status"
+              >
+                Результат отзыва еще не подтвержден. Причина сохранена;
+                повторная отправка не изменит её.
+              </p>
             </form>
           </details>
         </div>
