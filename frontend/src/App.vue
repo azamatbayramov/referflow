@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import CouponTemplatesPanel from './components/CouponTemplatesPanel.vue'
-import type { IssuanceTerms } from './coupon-terms'
 import CouponRedemptionPanel from './components/CouponRedemptionPanel.vue'
 import ClientsPanel from './components/ClientsPanel.vue'
 import CouponsPanel from './components/CouponsPanel.vue'
@@ -20,8 +19,10 @@ const clientsVisited = ref(false)
 const keyboardOpen = ref(false)
 const mainContent = ref<HTMLElement | null>(null)
 const scrollPositions: Partial<Record<typeof section.value, number>> = {}
+let navigationRevision = 0
 async function selectSection(next: typeof section.value) {
   if (next === section.value) return
+  navigationRevision++
   scrollPositions[section.value] = window.scrollY
   if (next === 'clients') clientsVisited.value = true
   section.value = next
@@ -75,17 +76,20 @@ async function showCoupons(usage: 'all' | 'used' | 'unused' = 'all') {
   await nextTick()
   couponsPanel.value?.showList(usage)
 }
-async function issueTemplate(
-  terms: IssuanceTerms,
-  complete: (opened: boolean) => void,
-) {
-  const opened = await couponsPanel.value?.create(terms)
-  if (opened) {
+async function issueTemplate(id: string, complete: (blocked: boolean) => void) {
+  const revision = navigationRevision
+  const result = await couponsPanel.value?.chooseTemplate(
+    id,
+    false,
+    () => section.value === 'templates' && navigationRevision === revision,
+  )
+  if (section.value !== 'templates' || navigationRevision !== revision) return
+  if (result && result !== 'blocked') {
     await selectSection('coupons')
     await nextTick()
-    await couponsPanel.value?.focusEditor()
+    await couponsPanel.value?.focusTemplateChoice()
   }
-  complete(Boolean(opened))
+  complete(!result || result === 'blocked')
 }
 async function templateCoupons(
   id: string,
@@ -399,6 +403,7 @@ onBeforeUnmount(() => {
         ref="couponsPanel"
         :key="session.user.id"
         :csrf-token="session.csrf_token"
+        :active="section === 'coupons'"
         :redemption-pending="redemptionPending"
         @expired="showGuest('Сеанс завершен. Войдите снова.')"
         @templates="selectSection('templates')"

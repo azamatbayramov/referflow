@@ -16,6 +16,7 @@ const emit = defineEmits<{
   pending: [value: boolean]
 }>()
 const code = ref('')
+const codeError = ref('')
 const link = ref('')
 const coupon = ref<Coupon | null>(null)
 const notFound = ref(false)
@@ -79,8 +80,19 @@ async function request(path: string, body?: unknown) {
     )
   return response.json()
 }
-async function find() {
+async function find(returnToInput = false) {
   if (busy.value || pending.value || props.blocked) return
+  if (
+    code.value.length > 20 ||
+    /[^0-9 -]/.test(code.value) ||
+    !/^[0-9]{1,6}$/.test(code.value.replace(/[ -]/g, ''))
+  ) {
+    codeError.value =
+      'Введите от 1 до 6 цифр номера. Допустимы обычные пробелы и дефисы, всего не более 20 символов.'
+    return
+  }
+  codeError.value = ''
+  if (returnToInput) stage.value = 'input'
   busy.value = true
   error.value = ''
   notFound.value = false
@@ -89,7 +101,7 @@ async function find() {
   revision.value = 0
   try {
     const page = await request('/search', {
-      code: code.value.trim(),
+      code: code.value,
       state: 'all',
       usage: 'all',
     })
@@ -106,15 +118,19 @@ async function find() {
   }
 }
 async function openCode(value: string) {
-  if (coupon.value?.code === value) return true
+  if (coupon.value?.code === value) {
+    codeError.value = ''
+    return true
+  }
   if (busy.value || pending.value || props.blocked) return false
+  codeError.value = ''
   code.value = value
-  stage.value = 'input'
-  await find()
+  await find(true)
   return true
 }
 async function findLink() {
   if (busy.value || pending.value || props.blocked) return
+  codeError.value = ''
   let id: string
   try {
     const url = new URL(link.value.trim())
@@ -250,29 +266,37 @@ onBeforeUnmount(() => {
       class="coupon-search-bar redemption-number-form"
       role="search"
       aria-label="Проверка купона"
-      @submit.prevent="find"
+      @submit.prevent="find()"
     >
       <label for="redeem-code">Номер купона для применения</label>
       <input
         id="redeem-code"
         v-model="code"
         inputmode="numeric"
-        pattern="[0-9]{6}"
-        minlength="6"
-        maxlength="6"
-        required
-        placeholder="Номер купона · 6 цифр"
+        :aria-invalid="codeError ? 'true' : undefined"
+        :aria-describedby="
+          codeError ? 'redeem-code-help redeem-code-error' : 'redeem-code-help'
+        "
+        placeholder="Номер купона"
         :disabled="busy || pending || blocked"
+        @input="codeError = ''"
       />
       <button class="primary" :disabled="busy || pending || blocked">
         {{ busy ? 'Проверяем…' : 'Проверить купон' }}
       </button>
-      <p class="lookup-help">
-        Номер есть на бумажной карточке и по ссылке. Условия проверятся до
-        записи применения.
+      <p id="redeem-code-help" class="lookup-help">
+        От 1 до 6 цифр; можно добавить обычные пробелы и дефисы, всего до 20
+        символов. Пропущенные ведущие нули восстановятся автоматически.
+      </p>
+      <p v-if="codeError" id="redeem-code-error" class="error">
+        {{ codeError }}
       </p>
     </form>
-    <details v-show="stage === 'input'" class="lookup-guide link-lookup">
+    <details
+      v-show="stage === 'input'"
+      class="lookup-guide link-lookup"
+      @toggle="($event.target as HTMLDetailsElement).open && (codeError = '')"
+    >
       <summary>Проверить по ссылке на купон</summary>
       <form @submit.prevent="findLink">
         <label for="redeem-link">Публичная ссылка на купон</label>
