@@ -189,6 +189,10 @@ onBeforeUnmount(() => {
             <h1 id="public-coupon-title">
               Купон № <strong>{{ coupon.code }}</strong>
             </h1>
+            <p class="public-specialist">
+              <span>Специалист</span>
+              <strong>{{ coupon.specialist_name }}</strong>
+            </p>
           </div>
           <div class="public-card-offer">
             <p class="public-discount">{{ couponAmount(coupon) }}</p>

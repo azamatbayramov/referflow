@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -185,20 +186,20 @@ func TestPostgresTemplateLifecycleIsolationAndSnapshot(t *testing.T) {
 		}
 	}
 
-	// Each issued copy has its own total and personal budget, even for one client.
-	clientKey, _ := newUUID()
-	client, _, err := (clients.Store{Pool: pool}).Create(ctx, a, clientKey, clients.Input{Name: "Клиент Тестовый"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// First-visit copies need separate recipients and retain independent budgets.
 	for _, c := range []Coupon{coupon, second} {
+		clientKey, _ := newUUID()
+		client, _, err := (clients.Store{Pool: pool}).Create(ctx, a, clientKey, clients.Input{Name: "Клиент Тестовый"})
+		if err != nil {
+			t.Fatal(err)
+		}
 		redeemKey, _ := newUUID()
 		if _, _, err := store.Redeem(ctx, a, redeemKey, RedemptionInput{CouponID: c.ID, ClientID: client.ID, SingleCouponConfirmed: true, FirstVisitConfirmed: true}); err != nil {
 			t.Fatal("copy shared budget", err)
 		}
 		anotherKey, _ := newUUID()
-		if _, _, err := store.Redeem(ctx, a, anotherKey, RedemptionInput{CouponID: c.ID, ClientID: client.ID, SingleCouponConfirmed: true, FirstVisitConfirmed: true}); err == nil {
-			t.Fatal("issued copy lost its limit")
+		if _, _, err := store.Redeem(ctx, a, anotherKey, RedemptionInput{CouponID: c.ID, ClientID: client.ID, SingleCouponConfirmed: true, FirstVisitConfirmed: true}); !errors.Is(err, ErrTotalLimit) {
+			t.Fatal("issued copy lost its total limit", err)
 		}
 	}
 	if page, err := store.SearchTemplates(ctx, a, TemplateSearch{}); err != nil || len(page.Items) != 0 {

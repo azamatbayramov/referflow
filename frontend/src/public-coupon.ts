@@ -2,6 +2,7 @@ import qrcode from 'qrcode-generator'
 
 export type PublicCoupon = {
   code: string
+  specialist_name: string
   discount_type: 'percent' | 'fixed'
   value: string
   restrictions: string
@@ -26,7 +27,9 @@ export function couponLink(id: string) {
 export function couponAmount(c: PublicCoupon) {
   return `${c.value.replace('.', ',')} ${c.discount_type === 'percent' ? '%' : '₽'}`
 }
-export function couponTerms(c: PublicCoupon): [string, string][] {
+export function couponTerms(
+  c: Omit<PublicCoupon, 'specialist_name'>,
+): [string, string][] {
   return [
     [
       'Срок',
@@ -91,6 +94,7 @@ export async function couponPNG(
   }
   add('referflow · купон', 28, true, 22)
   add(`№ ${c.code}`, 46, true)
+  add(`Специалист: ${c.specialist_name}`, 32, true, 22)
   add(couponAmount(c), 82, true, 22)
   add(publicStatus[c.status], 32, true)
   add(`Проверено: ${checked} (МСК)`, 24, false, 22)

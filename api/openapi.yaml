@@ -524,7 +524,7 @@ paths:
     post:
       operationId: checkCouponEligibility
       summary: Preview coupon availability for an own client without consuming it
-      description: Read-only, no-store, shared coupon lookup budget. Checks archive state and general/personal limits. Does not verify a first visit or reserve a use. Redemption rechecks limits atomically and still requires manual confirmations.
+      description: Read-only, no-store, shared coupon lookup budget. Checks archive state and general/personal limits. A first-visit-only coupon also requires no non-canceled redemption for this client across any coupon of this specialist. Canceled uses do not block an explicit replacement. Empty history does not verify a first visit or reserve a use. Redemption rechecks these conditions atomically and still requires manual confirmations.
       security:
       - sessionCookie: []
       parameters:
@@ -558,7 +558,7 @@ paths:
                 properties:
                   status:
                     type: string
-                    enum: [eligible, archived_client, revoked, expired, total_limit, personal_limit]
+                    enum: [eligible, archived_client, revoked, expired, total_limit, personal_limit, previous_redemption]
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1045,8 +1045,9 @@ paths:
     post:
       operationId: redeemCoupon
       summary: Confirm coupon use by an existing own active client
-      description: Checks owner, revocation, exact expiry and total/personal active-use limits atomically under the coupon row
-        lock. Captures the nominal discount and manual confirmations. The per-specialist UUID key applies across all coupons.
+      description: Checks owner, revocation, exact expiry and total/personal active-use limits atomically under coupon and client row
+        locks. First-visit-only coupons additionally reject any non-canceled use of any coupon by this client of this specialist, including concurrent uses of different coupons. Canceled uses do not block an explicit replacement; empty history does not prove a first visit.
+        Captures the nominal discount and manual confirmations. The per-specialist UUID key applies across all coupons.
         Replay returns the same operation, including cancellation, even if the coupon/client later becomes unavailable. A new
         key is required for an explicit replacement. No price, visit ID or caller timestamp is accepted.
       security:
@@ -1131,7 +1132,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
         '422':
-          description: coupon_revoked, coupon_expired, total_limit_reached, personal_limit_reached, client_archived or confirmation_required;
+          description: coupon_revoked, coupon_expired, total_limit_reached, personal_limit_reached, previous_redemption_exists, client_archived or confirmation_required;
             no operation committed
           content:
             application/json:
@@ -1315,7 +1316,7 @@ paths:
       operationId: getPublicCoupon
       summary: Read public terms and current overall status by UUIDv4
       description: 'No session required; ignores cookies and does not record an event, reserve or consume a use. Separate
-        public DTO never includes clients, owner, referrer, login, usage count, audit, or revocation/cancellation
+        public DTO includes the specialist display name, but never clients, owner identifiers, referrer, login, usage count, audit, or revocation/cancellation
         reasons. UUID is a shareable read capability, not write authorization. No public short-code search. All responses
         have Cache-Control: no-store, Referrer-Policy: no-referrer and X-Robots-Tag: noindex, nofollow, noarchive.
         Database work has a two-second deadline. Overall available status does not prove individual eligibility.'
@@ -1694,6 +1695,7 @@ components:
       additionalProperties: false
       required:
       - code
+      - specialist_name
       - discount_type
       - value
       - restrictions
@@ -1709,6 +1711,12 @@ components:
           readOnly: true
           description: Server-generated six-digit number; private search only. Not globally unique.
           pattern: ^[0-9]{6}$
+        specialist_name:
+          type: string
+          readOnly: true
+          minLength: 1
+          maxLength: 120
+          description: Current specialist display name, public on the coupon, image and paper. Never a login or owner ID.
         discount_type:
           type: string
           enum:
@@ -2063,7 +2071,7 @@ components:
       properties:
         status:
           type: string
-          enum: [coupon_revoked, coupon_expired, total_limit_reached, personal_limit_reached, client_archived, confirmation_required, too_many_requests, not_found, conflict, invalid_request, invalid_credentials, unauthenticated, csrf_failed, method_not_allowed, request_too_large, unsupported_media_type, too_many_attempts, unavailable]
+          enum: [coupon_revoked, coupon_expired, total_limit_reached, personal_limit_reached, previous_redemption_exists, client_archived, confirmation_required, too_many_requests, not_found, conflict, invalid_request, invalid_credentials, unauthenticated, csrf_failed, method_not_allowed, request_too_large, unsupported_media_type, too_many_attempts, unavailable]
   responses:
     BadRequest:
       description: Malformed, extra, or invalid input fields

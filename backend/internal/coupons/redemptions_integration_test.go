@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -418,6 +419,277 @@ func TestPostgresRedemptionLifecycleHTTPAndOwnership(t *testing.T) {
 		t.Fatal("history lost after corrections/cancel", err)
 	}
 }
+func TestPostgresFirstVisitHistory(t *testing.T) {
+	t.Parallel()
+	pool := database(t)
+	type args struct {
+		firstVisit  bool
+		priorState  string
+		sameCoupon  bool
+		otherClient bool
+	}
+	type seeded struct {
+		owner  string
+		client string
+		coupon Coupon
+	}
+	type snapshot struct {
+		coupon  Coupon
+		history RedemptionPage
+	}
+	type attempt struct {
+		key    string
+		input  RedemptionInput
+		saved  Redemption
+		replay bool
+		err    error
+	}
+	seed := func(t *testing.T, ctx context.Context, login string, a args) seeded {
+		t.Helper()
+		s := Store{Pool: pool}
+		ownerID, _ := owner(t, pool, login)
+		client := redemptionClient(t, pool, ownerID, "Получатель")
+		terms := baseInput()
+		terms.TotalLimit, terms.PerClientLimit = nil, nil
+		terms.FirstVisitOnly = a.firstVisit
+		coupon := redemptionCoupon(t, s, ownerID, terms)
+		prior := coupon
+		if !a.sameCoupon {
+			terms.FirstVisitOnly = false
+			prior = redemptionCoupon(t, s, ownerID, terms)
+		}
+		if a.priorState != "" {
+			recipient := client
+			if a.otherClient {
+				recipient = redemptionClient(t, pool, ownerID, "Другой получатель")
+			}
+			key, _ := newUUID()
+			u, _, err := s.Redeem(ctx, ownerID, key, RedemptionInput{CouponID: prior.ID, ClientID: recipient, SingleCouponConfirmed: true, FirstVisitConfirmed: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch a.priorState {
+			case "canceled":
+				if _, err := s.CancelRedemption(ctx, ownerID, u.ID, "Ошибочное применение"); err != nil {
+					t.Fatal(err)
+				}
+			case "revoked":
+				if _, err := s.Revoke(ctx, ownerID, prior.ID, "Отзыв не отменяет применение"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return seeded{owner: ownerID, client: client, coupon: coupon}
+	}
+	check := func(t *testing.T, ctx context.Context, s Store, a seeded, result attempt, wantErr error, before snapshot) {
+		t.Helper()
+		if !errors.Is(result.err, wantErr) {
+			t.Fatalf("redemption error: got %v, want %v", result.err, wantErr)
+		}
+		if result.replay {
+			t.Fatal("a new key unexpectedly replayed an operation")
+		}
+		after, _, err := s.Get(ctx, a.owner, a.coupon.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		historyAfter, err := s.SearchRedemptions(ctx, a.owner, RedemptionSearch{ClientID: a.client})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wantErr != nil {
+			if result.saved.ID != "" || !reflect.DeepEqual(before.coupon, after) || !reflect.DeepEqual(before.history, historyAfter) {
+				t.Fatal("rejected first-visit use changed the coupon or client history")
+			}
+			return
+		}
+		if result.saved.ID == "" || result.saved.CouponID != a.coupon.ID || result.saved.ClientID != a.client || !result.saved.SingleCouponConfirmed || !result.saved.FirstVisitConfirmed || result.saved.FirstVisitRequired != a.coupon.FirstVisitOnly {
+			t.Fatal("saved operation does not describe the requested coupon and client")
+		}
+		wantCoupon := before.coupon
+		wantCoupon.UsedCount++
+		if !reflect.DeepEqual(after, wantCoupon) || len(historyAfter.Items) != len(before.history.Items)+1 || !reflect.DeepEqual(historyAfter.Items[0], result.saved) || !reflect.DeepEqual(historyAfter.Items[1:], before.history.Items) {
+			t.Fatal("new use must increase only this coupon and preserve earlier history")
+		}
+		// An accepted first-visit request must still replay after its own use exists.
+		repeated, isReplay, err := s.Redeem(ctx, a.owner, result.key, result.input)
+		if err != nil || !isReplay || !reflect.DeepEqual(repeated, result.saved) {
+			t.Fatal("history guard blocked or changed the original replay", err)
+		}
+		finalCoupon, _, err := s.Get(ctx, a.owner, a.coupon.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finalHistory, err := s.SearchRedemptions(ctx, a.owner, RedemptionSearch{ClientID: a.client})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(after, finalCoupon) || !reflect.DeepEqual(historyAfter, finalHistory) {
+			t.Fatal("replay changed the coupon or history")
+		}
+	}
+	tests := []struct {
+		name    string
+		args    args
+		want    string
+		wantErr error
+		check   func(*testing.T, context.Context, Store, seeded, attempt, error, snapshot)
+	}{
+		{
+			name:    "another coupon prevents a first-visit use",
+			args:    args{firstVisit: true, priorState: "active"},
+			want:    "previous_redemption",
+			wantErr: ErrPreviousRedemption,
+			check:   check,
+		},
+		{
+			name:    "unlimited personal cap does not bypass first visit",
+			args:    args{firstVisit: true, priorState: "active", sameCoupon: true},
+			want:    "previous_redemption",
+			wantErr: ErrPreviousRedemption,
+			check:   check,
+		},
+		{
+			name:    "revoking an earlier coupon does not cancel its use",
+			args:    args{firstVisit: true, priorState: "revoked"},
+			want:    "previous_redemption",
+			wantErr: ErrPreviousRedemption,
+			check:   check,
+		},
+		{
+			name:  "canceled use allows an explicit replacement",
+			args:  args{firstVisit: true, priorState: "canceled"},
+			want:  "eligible",
+			check: check,
+		},
+		{
+			name:  "another client does not prevent a first-visit use",
+			args:  args{firstVisit: true, priorState: "active", otherClient: true},
+			want:  "eligible",
+			check: check,
+		},
+		{
+			name:  "an empty history allows a confirmed first visit",
+			args:  args{firstVisit: true},
+			want:  "eligible",
+			check: check,
+		},
+		{
+			name:  "ordinary coupon remains usable after another coupon",
+			args:  args{firstVisit: false, priorState: "active"},
+			want:  "eligible",
+			check: check,
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			s := Store{Pool: pool}
+			a := seed(t, ctx, fmt.Sprintf("first-history-%d", i), tt.args)
+			preview, err := s.Eligibility(ctx, a.owner, a.coupon.ID, a.client)
+			if err != nil || preview.Status != tt.want {
+				t.Fatal("availability disagrees with the first-visit history rule", preview, err)
+			}
+			before, _, err := s.Get(ctx, a.owner, a.coupon.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			historyBefore, err := s.SearchRedemptions(ctx, a.owner, RedemptionSearch{ClientID: a.client})
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, _ := newUUID()
+			in := RedemptionInput{CouponID: a.coupon.ID, ClientID: a.client, SingleCouponConfirmed: true, FirstVisitConfirmed: true}
+			got, replay, err := s.Redeem(ctx, a.owner, key, in)
+			tt.check(t, ctx, s, a, attempt{key: key, input: in, saved: got, replay: replay, err: err}, tt.wantErr, snapshot{coupon: before, history: historyBefore})
+		})
+	}
+}
+
+func TestPostgresConcurrentFirstVisitCoupons(t *testing.T) {
+	t.Parallel()
+	pool := database(t)
+	tests := []struct {
+		name  string
+		args  int
+		check func(*testing.T, context.Context, Store, string, string, []Coupon, []error)
+	}{
+		{
+			name:  "two different coupons share one first-visit check",
+			args:  2,
+			check: checkFirstVisitRace,
+		},
+		{
+			name:  "many different coupons share one first-visit check",
+			args:  8,
+			check: checkFirstVisitRace,
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			s := Store{Pool: pool}
+			a, _ := owner(t, pool, fmt.Sprintf("first-race-%d", i))
+			client := redemptionClient(t, pool, a, "Один получатель")
+			terms := baseInput()
+			terms.FirstVisitOnly = true
+			terms.TotalLimit, terms.PerClientLimit = nil, nil
+			coupons := make([]Coupon, tt.args)
+			for i := range coupons {
+				coupons[i] = redemptionCoupon(t, s, a, terms)
+			}
+			start := make(chan struct{})
+			results := make([]error, len(coupons))
+			var wg sync.WaitGroup
+			for i, coupon := range coupons {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					key, _ := newUUID()
+					_, _, results[i] = s.Redeem(ctx, a, key, RedemptionInput{CouponID: coupon.ID, ClientID: client, SingleCouponConfirmed: true, FirstVisitConfirmed: true})
+				}()
+			}
+			close(start)
+			wg.Wait()
+			tt.check(t, ctx, s, a, client, coupons, results)
+		})
+	}
+}
+
+func checkFirstVisitRace(t *testing.T, ctx context.Context, s Store, owner, client string, coupons []Coupon, results []error) {
+	t.Helper()
+	// Check each independent counter as well as the shared client history.
+	accepted := 0
+	winner := ""
+	for i, err := range results {
+		wantCount := 0
+		if err == nil {
+			accepted++
+			wantCount = 1
+			winner = coupons[i].ID
+		} else if !errors.Is(err, ErrPreviousRedemption) {
+			t.Fatal("unexpected concurrent redemption error", err)
+		}
+		saved, _, err := s.Get(ctx, owner, coupons[i].ID)
+		if err != nil || saved.UsedCount != wantCount {
+			t.Fatal("coupon counter does not match its committed result", saved.UsedCount, wantCount, err)
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("first-visit coupons accepted %d concurrent uses, want 1", accepted)
+	}
+	history, err := s.SearchRedemptions(ctx, owner, RedemptionSearch{ClientID: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history.Items) != 1 || history.HasMore || history.Items[0].CouponID != winner || history.Items[0].ClientID != client || history.Items[0].CanceledAt != nil {
+		t.Fatal("concurrent first-visit history must contain only the winning use")
+	}
+}
+
 func TestPostgresConcurrentRedemptionLimits(t *testing.T) {
 	pool := database(t)
 	ctx := context.Background()

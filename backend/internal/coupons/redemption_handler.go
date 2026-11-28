@@ -89,6 +89,9 @@ func (h RedemptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrPersonalLimit):
 			code = 422
 			status = "personal_limit_reached"
+		case errors.Is(err, ErrPreviousRedemption):
+			code = 422
+			status = "previous_redemption_exists"
 		case errors.Is(err, ErrArchivedClient):
 			code = 422
 			status = "client_archived"

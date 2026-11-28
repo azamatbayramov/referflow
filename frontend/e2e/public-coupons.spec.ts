@@ -16,18 +16,16 @@ declare global {
   }
 }
 const require = createRequire(import.meta.url)
-async function specialist(request: APIRequestContext, baseURL: string) {
+const specialistName = 'Специалист «Тест» <b>без HTML</b>'
+async function specialist(
+  request: APIRequestContext,
+  baseURL: string,
+  name = specialistName,
+) {
   const login = `public-${randomBytes(8).toString('hex')}`
   const password = randomBytes(12).toString('base64url')
   manage(
-    [
-      'create-user',
-      '--login',
-      login,
-      '--name',
-      'Закрытое имя специалиста',
-      '--password-stdin',
-    ],
+    ['create-user', '--login', login, '--name', name, '--password-stdin'],
     password,
   )
   const sessionResponse = await request.post('/api/auth/login', {
@@ -99,6 +97,10 @@ test('public QR, image and paper share live terms without clients or consumption
   await expect(
     card.getByRole('heading', { name: `Купон № ${coupon.code}` }),
   ).toBeVisible()
+  await expect(card.locator('.public-specialist strong')).toHaveText(
+    specialistName,
+  )
+  await expect(card.locator('.public-specialist b')).toHaveCount(0)
   await expect(card.getByText('12,50 %', { exact: true })).toBeVisible()
   await expect(
     card.getByText('Только первое посещение специалиста', { exact: true }),
@@ -140,7 +142,8 @@ test('public QR, image and paper share live terms without clients or consumption
     client.name,
     client.phone,
     coupon.id,
-    'Закрытое имя специалиста',
+    login,
+    password,
     'Причина отзыва',
   ])
     expect(body).not.toContain(privateText)
@@ -163,7 +166,9 @@ test('public QR, image and paper share live terms without clients or consumption
   const publicAPI = await page.request.get(`/api/public/coupons/${coupon.id}`)
   expect(publicAPI.headers()['cache-control']).toBe('no-store')
   expect(publicAPI.headers()['referrer-policy']).toBe('no-referrer')
-  expect(Object.keys(await publicAPI.json()).sort()).toEqual([
+  const publicData = await publicAPI.json()
+  expect(publicData.specialist_name).toBe(specialistName)
+  expect(Object.keys(publicData).sort()).toEqual([
     'code',
     'discount_type',
     'expires_at',
@@ -171,6 +176,7 @@ test('public QR, image and paper share live terms without clients or consumption
     'first_visit_only',
     'per_client_limit',
     'restrictions',
+    'specialist_name',
     'status',
     'total_limit',
     'value',
@@ -181,6 +187,20 @@ test('public QR, image and paper share live terms without clients or consumption
     expect(html.headers()['referrer-policy']).toBe('no-referrer')
     expect(html.headers()['x-robots-tag']).toContain('noindex')
   }
+  await page.evaluate(() => {
+    const original = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function (
+      text,
+      x,
+      y,
+      maxWidth,
+    ) {
+      document.body.dataset.pngText =
+        (document.body.dataset.pngText ?? '') + text
+      if (maxWidth === undefined) original.call(this, text, x, y)
+      else original.call(this, text, x, y, maxWidth)
+    }
+  })
   const downloadEvent = page.waitForEvent('download')
   await page
     .getByRole('button', { name: 'Сохранить купон', exact: true })
@@ -188,6 +208,9 @@ test('public QR, image and paper share live terms without clients or consumption
   const download = await downloadEvent
   expect(download.suggestedFilename()).toBe(`referflow-${coupon.code}.png`)
   const png = readFileSync((await download.path())!)
+  expect(await page.locator('body').getAttribute('data-png-text')).toContain(
+    `Специалист: ${specialistName}`,
+  )
   expect(
     await decodeQR(page, `data:image/png;base64,${png.toString('base64')}`),
   ).toBe(link)
@@ -204,6 +227,9 @@ test('public QR, image and paper share live terms without clients or consumption
     page.getByRole('button', { name: 'Распечатать', exact: true }),
   ).toBeHidden()
   await expect(card.locator('.public-qr')).toBeVisible()
+  await expect(card.locator('.public-specialist strong')).toHaveText(
+    specialistName,
+  )
   await expect(card.locator('.public-restrictions p')).toHaveText(restrictions)
   const paper = await page.pdf({
     path: info.outputPath('coupon.pdf'),
@@ -287,7 +313,8 @@ test('unlimited fixed coupon keeps all long restrictions on mobile and paper', a
   request,
   baseURL,
 }, info) => {
-  const { headers } = await specialist(request, baseURL!)
+  const longName = 'Специалист ' + 'Д'.repeat(109)
+  const { headers } = await specialist(request, baseURL!, longName)
   const restrictions = 'Начало условий\n' + 'О'.repeat(1900) + '\nКонец условий'
   const c = await (
     await request.post('/api/coupons', {
@@ -326,12 +353,14 @@ test('unlimited fixed coupon keeps all long restrictions on mobile and paper', a
     `${new URL(baseURL!).origin}/c/${c.id}`,
   )
   await page.setViewportSize({ width: 320, height: 800 })
+  await expect(page.locator('.public-specialist strong')).toHaveText(longName)
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true)
   await page.emulateMedia({ media: 'print' })
+  await expect(page.locator('.public-specialist strong')).toBeVisible()
   const text = page.locator('.public-restrictions p')
   await expect(text).toHaveText(restrictions)
   expect(await text.evaluate((el) => getComputedStyle(el).overflow)).toBe(

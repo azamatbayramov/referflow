@@ -57,8 +57,9 @@ func TestPostgresStatisticsDefinitionsFiltersAndIdentity(t *testing.T) {
 	}
 	alphaOne := use(a, multi.ID, alpha, true)
 	alphaTwo := use(a, multi.ID, alpha, true)
-	_ = use(a, multi.ID, beta, false)
+	// The first-visit use precedes this client's later ordinary use.
 	betaFirst := use(a, firstCoupon.ID, beta, true)
+	_ = use(a, multi.ID, beta, false)
 	_ = use(b, foreign.ID, other, true)
 	check(a, 4, 2, 4, 2, 2, 0)
 	check(b, 1, 1, 1, 1, 1, 0)
