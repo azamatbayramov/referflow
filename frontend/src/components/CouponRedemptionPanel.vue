@@ -17,6 +17,7 @@ const emit = defineEmits<{
 }>()
 const code = ref('')
 const coupon = ref<Coupon | null>(null)
+const notFound = ref(false)
 const stage = ref<'input' | 'details' | 'recipient'>('input')
 const title = ref<HTMLElement | null>(null)
 const headings = {
@@ -73,6 +74,7 @@ async function find() {
   if (busy.value || pending.value || props.blocked) return
   busy.value = true
   error.value = ''
+  notFound.value = false
   coupon.value = null
   revision.value = 0
   try {
@@ -83,8 +85,7 @@ async function find() {
     })
     if (!alive) return
     coupon.value = page.items[0] ?? null
-    if (!coupon.value)
-      error.value = 'Купон с таким номером не найден. Проверьте номер.'
+    notFound.value = !coupon.value
     busy.value = false
     await goTo('details')
   } catch (e) {
@@ -147,7 +148,11 @@ onBeforeUnmount(() => {
       <p class="eyebrow">
         Шаг {{ stage === 'input' ? 1 : stage === 'details' ? 2 : 3 }} из 3
       </p>
-      <h2 ref="title" tabindex="-1">{{ headings[stage] }}</h2>
+      <h2 ref="title" tabindex="-1">
+        {{
+          stage === 'details' && notFound ? 'Купон не найден' : headings[stage]
+        }}
+      </h2>
       <p v-if="stage === 'input'" class="muted">
         Проверьте купон, затем выберите получателя скидки.
       </p>
@@ -190,6 +195,25 @@ onBeforeUnmount(() => {
       </button>
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <div v-if="stage === 'details' && notFound" class="coupon-not-found">
+      <div class="empty-coupon-icon" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="56" height="56">
+          <path
+            d="M8 12h32v9a4 4 0 0 0 0 8v7H8v-7a4 4 0 0 0 0-8v-9Zm22 0v24M17 20l6 8m0-8-6 8"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </div>
+      <p class="empty-coupon-number">№ {{ code }}</p>
+      <p>Проверьте все 6 цифр номера или попросите клиента показать купон.</p>
+      <button class="primary" type="button" @click="goTo('input')">
+        Проверить другой номер
+      </button>
+    </div>
     <template v-if="coupon">
       <div v-show="stage === 'details'" class="coupon-summary">
         <h3>Купон № {{ coupon.code }} · {{ redemptionValue(coupon) }}</h3>

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test, type Page, type BrowserContext } from '@playwright/test'
-import { manage, openRedemptionFromCoupon } from './helpers'
+import { manage, openRedemptionFromCoupon, startNewUse } from './helpers'
 async function setup(
   page: Page,
   context: BrowserContext,
@@ -63,7 +63,6 @@ async function setup(
   await form
     .getByLabel('Найти получателя скидки', { exact: true })
     .fill('Получатель Тестовый')
-  await form.getByRole('button', { name: 'Найти', exact: true }).click()
   await form
     .getByRole('button', { name: 'Выбрать: Получатель Тестовый', exact: true })
     .click()
@@ -129,9 +128,7 @@ test('confirm manually, apply, cancel, replace and retain client/coupon audit af
     .getByRole('button', { name: 'Подтвердить отмену', exact: true })
     .click()
   await page.getByRole('button', { name: 'Применить', exact: true }).click()
-  await form
-    .getByRole('button', { name: 'Продолжить с этим клиентом', exact: true })
-    .click()
+  await startNewUse(form, 'Получатель Тестовый')
   await expect(
     form.getByRole('button', {
       name: 'Подтвердить использование',
@@ -276,9 +273,7 @@ test('lost redemption response can be retried after cancellation without resurre
     await context.request.get(`/api/coupons/${coupon.id}`)
   ).json()
   expect(detail.coupon.used_count).toBe(0)
-  await form
-    .getByRole('button', { name: 'Продолжить с этим клиентом', exact: true })
-    .click()
+  await startNewUse(form, 'Получатель Тестовый')
   await form.getByLabel(single, { exact: true }).check()
   await form
     .getByRole('button', { name: 'Подтвердить использование', exact: true })

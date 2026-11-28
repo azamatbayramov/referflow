@@ -6,6 +6,7 @@ import {
   redemptionRequest,
   RedemptionError,
   redemptionValue,
+  type Redemption,
 } from '../redemptions'
 type Coupon = {
   id: string
@@ -102,6 +103,10 @@ const query = ref(''),
   notice = ref(''),
   frozen = ref<Input | null>(null)
 const completed = ref(false)
+const receipt = ref<Redemption | null>(null)
+const canceling = ref(false),
+  cancelReason = ref(''),
+  frozenCancel = ref<string | null>(null)
 const selectedClient = computed(() =>
   clients.value.find((client) => client.id === clientId.value),
 )
@@ -109,6 +114,7 @@ const locked = computed(
   () =>
     busy.value ||
     !!frozen.value ||
+    frozenCancel.value !== null ||
     quickPending.value ||
     recipientPending.value ||
     !!props.blocked,
@@ -120,6 +126,7 @@ watch(
   () =>
     busy.value ||
     !!frozen.value ||
+    frozenCancel.value !== null ||
     quickPending.value ||
     recipientPending.value,
   (value) => emit('pending', value),
@@ -129,6 +136,9 @@ let alive = true
 let controller: AbortController | undefined
 function selectionChanged() {
   completed.value = false
+  receipt.value = null
+  canceling.value = false
+  cancelReason.value = ''
   single.value = false
   first.value = false
   notice.value = ''
@@ -150,12 +160,6 @@ function changeRecipient() {
   clients.value = []
   searched.value = false
   selectionChanged()
-}
-function continueWithRecipient() {
-  if (locked.value) return
-  completed.value = false
-  notice.value = ''
-  void checkEligibility()
 }
 function addRecipient() {
   if (locked.value) return
@@ -244,6 +248,7 @@ async function apply() {
     single.value = false
     first.value = false
     completed.value = true
+    receipt.value = record
     eligibilityController?.abort()
     eligibility.value = ''
     checking.value = false
@@ -266,10 +271,69 @@ async function apply() {
     if (alive) busy.value = false
   }
 }
+async function cancelUse() {
+  if (busy.value || recipientPending.value || props.blocked || !receipt.value)
+    return
+  busy.value = true
+  error.value = ''
+  frozenCancel.value ??= cancelReason.value.trim()
+  try {
+    const record = await redemptionRequest(
+      `/${receipt.value.id}/cancel`,
+      props.csrfToken,
+      { reason: frozenCancel.value },
+    )
+    if (!alive) return
+    receipt.value = record
+    frozenCancel.value = null
+    canceling.value = false
+    cancelReason.value = ''
+    notice.value = 'Использование отменено. Лимиты освобождены.'
+    emit('changed')
+  } catch (e) {
+    if (!alive) return
+    if (e instanceof RedemptionError) {
+      if (e.status === 401) emit('expired')
+      if ([400, 404].includes(e.status)) frozenCancel.value = null
+    }
+    error.value =
+      e instanceof Error ? e.message : 'Не удалось отменить использование.'
+  } finally {
+    if (alive) busy.value = false
+  }
+}
+async function refreshReceipt() {
+  const current = receipt.value
+  if (!current || busy.value || frozenCancel.value !== null) return
+  try {
+    const record = await redemptionRequest(
+      `/${current.id}`,
+      props.csrfToken,
+      undefined,
+      'GET',
+    )
+    if (
+      !alive ||
+      receipt.value !== current ||
+      busy.value ||
+      frozenCancel.value !== null
+    )
+      return
+    receipt.value = record
+    if (record.canceled_at && !current.canceled_at) {
+      canceling.value = false
+      notice.value = 'Использование отменено. Лимиты освобождены.'
+    }
+  } catch (e) {
+    if (alive && e instanceof RedemptionError && e.status === 401)
+      emit('expired')
+  }
+}
 watch(
   () => props.refreshToken,
   () => {
     if (!frozen.value) void checkEligibility()
+    void refreshReceipt()
   },
 )
 watch(
@@ -319,9 +383,7 @@ onBeforeUnmount(() => {
             placeholder="Имя или телефон"
             autocomplete="off"
             :disabled="locked"
-          /><button class="secondary" :disabled="locked || loading">
-            Найти
-          </button>
+          />
         </div>
       </form>
       <p v-if="loading" role="status">Ищем клиентов…</p>
@@ -390,6 +452,7 @@ onBeforeUnmount(() => {
           }}</span>
         </div>
         <button
+          v-if="!completed"
           class="text-button"
           type="button"
           :disabled="locked"
@@ -481,29 +544,70 @@ onBeforeUnmount(() => {
       </button>
     </form>
     <div v-if="completed && !addingClient" class="redemption-next-actions">
-      <p class="field-help">
-        Операция завершена. Для следующего применения выберите получателя
-        заново.
-      </p>
+      <form v-if="canceling" class="cancel-form" @submit.prevent="cancelUse">
+        <label :for="`${prefix}-cancel-reason`"
+          >Причина отмены использования</label
+        >
+        <input
+          :id="`${prefix}-cancel-reason`"
+          v-model="cancelReason"
+          required
+          maxlength="500"
+          :disabled="busy || frozenCancel !== null || blocked"
+        />
+        <p class="field-help">
+          Отмена сохранит историю и освободит лимиты. Отзыв и срок купона
+          останутся в силе.
+        </p>
+        <p v-if="frozenCancel !== null" class="field-help">
+          Результат отмены пока неизвестен. Повторите запрос с той же причиной.
+        </p>
+        <div class="search-row">
+          <button
+            class="secondary"
+            :disabled="busy || recipientPending || blocked"
+          >
+            {{
+              busy
+                ? 'Отменяем…'
+                : frozenCancel !== null
+                  ? 'Повторить отмену'
+                  : 'Подтвердить отмену'
+            }}
+          </button>
+          <button
+            class="text-button"
+            type="button"
+            :disabled="locked"
+            @click="canceling = false"
+          >
+            Не отменять
+          </button>
+        </div>
+      </form>
+      <button
+        v-else-if="receipt && !receipt.canceled_at"
+        type="button"
+        class="secondary"
+        :disabled="locked"
+        @click="canceling = true"
+      >
+        Отменить использование
+      </button>
       <button
         type="button"
         class="primary"
         :disabled="locked"
         @click="changeRecipient"
       >
-        Выбрать другого клиента
-      </button>
-      <button
-        v-if="coupon.status === 'available'"
-        type="button"
-        class="secondary"
-        :disabled="locked"
-        @click="continueWithRecipient"
-      >
-        Продолжить с этим клиентом
+        Новое применение купона
       </button>
     </div>
-    <details v-if="clientId && !addingClient" class="recipient-history">
+    <details
+      v-if="clientId && !addingClient"
+      v-show="!canceling"
+      class="recipient-history"
+    >
       <summary>История клиента</summary>
       <RedemptionHistory
         v-if="clientId"

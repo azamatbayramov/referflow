@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test, type Page, type BrowserContext } from '@playwright/test'
-import { manage, openRedemptionFromCoupon } from './helpers'
+import { manage, openRedemptionFromCoupon, startNewUse } from './helpers'
 async function setup(
   page: Page,
   context: BrowserContext,
@@ -227,9 +227,7 @@ test('inline client survives lost response and section switches with one creatio
     release()
   }
   await page.getByRole('button', { name: 'Применить', exact: true }).click()
-  await form
-    .getByRole('button', { name: 'Продолжить с этим клиентом', exact: true })
-    .click()
+  await startNewUse(form, 'Новый Тестовый')
   await expect(
     form.getByRole('button', {
       name: 'Подтвердить использование',

@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
+
+export async function startNewUse(form: Locator, name: string) {
+  await form
+    .getByRole('button', { name: 'Новое применение купона', exact: true })
+    .click()
+  await form.getByLabel('Найти получателя скидки', { exact: true }).fill(name)
+  await form
+    .getByRole('button', { name: `Выбрать: ${name}`, exact: true })
+    .click()
+}
 
 export async function openRedemptionFromCoupon(page: Page) {
   await page

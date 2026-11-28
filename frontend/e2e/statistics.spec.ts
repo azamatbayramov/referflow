@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test, type Page, type BrowserContext } from '@playwright/test'
-import { manage, openRedemptionFromCoupon } from './helpers'
+import { manage, openRedemptionFromCoupon, startNewUse } from './helpers'
 const single = 'Подтверждаю: на этот фактический прием применяется один купон'
 const first =
   'Подтверждаю: это первое посещение этого специалиста с учетом прежних приемов'
@@ -56,7 +56,6 @@ async function chooseClient(page: Page) {
   await form
     .getByLabel('Найти получателя скидки', { exact: true })
     .fill('Клиент пилота')
-  await form.getByRole('button', { name: 'Найти', exact: true }).click()
   await form
     .getByRole('button', { name: 'Выбрать: Клиент пилота', exact: true })
     .click()
@@ -161,13 +160,7 @@ test('pilot workflow records only coupon uses, counts unique cards and preserves
   ).items[0]
   form = await chooseClient(page)
   for (let i = 0; i < 2; i++) {
-    if (i > 0)
-      await form
-        .getByRole('button', {
-          name: 'Продолжить с этим клиентом',
-          exact: true,
-        })
-        .click()
+    if (i > 0) await startNewUse(form, 'Клиент пилота')
     await expect(form.getByLabel(single, { exact: true })).not.toBeChecked()
     await form.getByLabel(single, { exact: true }).check()
     await form
