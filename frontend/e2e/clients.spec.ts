@@ -195,7 +195,7 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
   await page.getByLabel('Поиск по имени или телефону').fill('9000000002')
   await page.getByRole('button', { name: 'Найти', exact: true }).click()
-  await page.getByRole('button', { name: /Анна Исправленная.*Открыть/ }).click()
+  await page.getByRole('button', { name: /^Анна Исправленная/ }).click()
   const after = await (await context.request.get(`/api/clients/${id}`)).json()
   expect(after.client.name).toBe('Анна Исправленная')
   expect(after.events.map((e: { action: string }) => e.action)).toEqual([
@@ -220,14 +220,14 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   await expect(archived).not.toBeChecked()
   await page.getByRole('button', { name: 'Найти', exact: true }).click()
   await expect(
-    page.getByRole('button', { name: /Контрольный активный.*Открыть/ }),
+    page.getByRole('button', { name: /^Контрольный активный/ }),
   ).toBeVisible()
   await expect(
     page.getByRole('button', { name: /Анна Исправленная.*В архиве/ }),
   ).not.toBeVisible()
   await archived.check()
   await expect(
-    page.getByRole('button', { name: /Контрольный активный.*Открыть/ }),
+    page.getByRole('button', { name: /^Контрольный активный/ }),
   ).toBeVisible()
   await expect(
     page.getByRole('button', { name: /Анна Исправленная.*В архиве/ }),

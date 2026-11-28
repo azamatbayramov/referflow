@@ -388,9 +388,7 @@ test('confirm manually, apply, cancel, replace and retain client/coupon audit af
     ),
   ).toBe(true)
   await page.getByRole('button', { name: 'Клиенты', exact: true }).click()
-  await page
-    .getByRole('button', { name: /Получатель Тестовый.*Открыть/ })
-    .click()
+  await page.getByRole('button', { name: /^Получатель Тестовый/ }).click()
   const clientHistory = page.getByRole('region', {
     name: 'Использования купонов клиента',
     exact: true,

@@ -542,9 +542,7 @@ onBeforeUnmount(() => {
                 ><span class="muted">{{
                   client.phone || 'Телефон не указан'
                 }}</span></span
-              ><span class="client-state">{{
-                client.archived ? 'В архиве' : 'Открыть'
-              }}</span>
+              ><span v-if="client.archived" class="client-state">В архиве</span>
             </button>
             <div
               class="client-row-actions"
