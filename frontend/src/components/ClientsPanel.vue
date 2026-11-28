@@ -452,7 +452,7 @@ onBeforeUnmount(() => {
         Добавить клиента <span aria-hidden="true">+</span>
       </button>
     </div>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="error && !form" class="error" role="alert">{{ error }}</p>
     <p v-if="notice" class="success" role="status">{{ notice }}</p>
     <div class="clients-grid">
       <div class="clients-list">
@@ -543,6 +543,7 @@ onBeforeUnmount(() => {
             Закрыть
           </button>
         </div>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="selected?.archived" class="muted">Карточка в архиве.</p>
         <dl v-if="selected" class="client-profile">
           <div

@@ -52,6 +52,17 @@ test('external ID can be corrected after a duplicate', async ({ page }) => {
   await expect(
     page.getByRole('region', { name: 'Карточка клиента' }),
   ).toContainText('CRM-456')
+  const card = page.getByRole('region', { name: 'Карточка клиента' })
+  await card.getByRole('button', { name: 'Изменить внешний ID' }).click()
+  await externalID.fill('CRM-123')
+  await card.getByRole('button', { name: 'Сохранить изменение' }).click()
+  await expect(card.getByRole('alert')).toBeVisible()
+  await expect(card.getByRole('alert')).toContainText('Этот внешний ID')
+  await expect(externalID).toHaveValue('CRM-123')
+  await externalID.fill('CRM-789')
+  await card.getByRole('button', { name: 'Сохранить изменение' }).click()
+  await expect(card).toContainText('CRM-789')
+  await expect(card.getByRole('alert')).toHaveCount(0)
 })
 test('find, create, correct contacts, duplicate warning, archive and restore', async ({
   page,
