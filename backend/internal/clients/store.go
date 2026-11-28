@@ -112,7 +112,7 @@ func (s Store) Get(ctx context.Context, owner, id string) (Client, []Event, erro
 	if err != nil {
 		return Client{}, nil, err
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT version,action,occurred_at FROM client_events WHERE specialist_id=$1 AND client_id=$2 ORDER BY version DESC LIMIT 50`, owner, id)
+	rows, err := s.Pool.Query(ctx, `SELECT version,action,occurred_at FROM client_events WHERE specialist_id=$1 AND client_id=$2 AND version<=$3 ORDER BY version DESC LIMIT 50`, owner, id, c.Version)
 	if err != nil {
 		return Client{}, nil, err
 	}

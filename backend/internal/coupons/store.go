@@ -82,11 +82,15 @@ func (s Store) Create(ctx context.Context, owner, key string, in Input) (Coupon,
 		}
 	}
 	if in.ReferrerClientID != nil {
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM clients WHERE specialist_id=$1 AND id=$2 AND NOT archived)`, owner, *in.ReferrerClientID).Scan(&exists); err != nil {
+		var archived bool
+		err := tx.QueryRow(ctx, `SELECT archived FROM clients WHERE specialist_id=$1 AND id=$2 FOR SHARE`, owner, *in.ReferrerClientID).Scan(&archived)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Coupon{}, false, ErrInvalid
+		}
+		if err != nil {
 			return Coupon{}, false, err
 		}
-		if !exists {
+		if archived {
 			return Coupon{}, false, ErrInvalid
 		}
 	}

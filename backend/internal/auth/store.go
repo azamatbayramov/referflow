@@ -93,11 +93,44 @@ func (s Store) AllowLogin(ctx context.Context, login string) (bool, error) {
 	allowed := true
 	for _, budget := range budgets {
 		var attempts int
-		err := tx.QueryRow(ctx, `INSERT INTO login_limits(key,attempts,resets_at) VALUES($1,1,now()+make_interval(secs => $2::integer))
-            ON CONFLICT(key) DO UPDATE SET attempts=LEAST(login_limits.attempts+1,$3+1)
-            RETURNING attempts`, budget.key, budget.seconds, budget.limit).Scan(&attempts)
-		if err != nil {
-			return false, err
+		for {
+			var resetsAt time.Time
+			err := tx.QueryRow(ctx, `SELECT attempts,resets_at FROM login_limits WHERE key=$1 FOR UPDATE`, budget.key).Scan(&attempts, &resetsAt)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// A concurrent insertion can win after the SELECT; retry under its row lock.
+				tag, err := tx.Exec(ctx, `INSERT INTO login_limits(key,attempts,resets_at)
+					VALUES($1,1,clock_timestamp()) ON CONFLICT(key) DO NOTHING`, budget.key)
+				if err != nil {
+					return false, err
+				}
+				if tag.RowsAffected() == 0 {
+					continue
+				}
+				// The insertion itself can wait. Start the window only after it succeeds.
+				_, err = tx.Exec(ctx, `UPDATE login_limits SET resets_at=clock_timestamp()+make_interval(secs => $2::integer) WHERE key=$1`, budget.key, budget.seconds)
+				if err != nil {
+					return false, err
+				}
+				attempts = 1
+				break
+			}
+			if err != nil {
+				return false, err
+			}
+			var now time.Time
+			if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+				return false, err
+			}
+			if !resetsAt.After(now) {
+				attempts = 1
+				resetsAt = now.Add(time.Duration(budget.seconds) * time.Second)
+			} else if attempts <= budget.limit {
+				attempts++
+			}
+			if _, err := tx.Exec(ctx, `UPDATE login_limits SET attempts=$2,resets_at=$3 WHERE key=$1`, budget.key, attempts, resetsAt); err != nil {
+				return false, err
+			}
+			break
 		}
 		if attempts > budget.limit {
 			allowed = false

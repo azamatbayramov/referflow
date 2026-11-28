@@ -14,6 +14,7 @@ import (
 	"github.com/azamatbayramov/referflow/backend/internal/auth"
 	"github.com/azamatbayramov/referflow/backend/internal/clients"
 	"github.com/azamatbayramov/referflow/backend/migrations"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"net/http"
@@ -320,5 +321,324 @@ func TestPostgresGeneratedCodesAndBudgetConcurrency(t *testing.T) {
 	}
 	if count != 5 {
 		t.Fatal("concurrent lookup budget exceeded", count)
+	}
+}
+
+// waitForBlock observes PostgreSQL's wait graph rather than inferring a lock from timing.
+func waitForBlock(ctx context.Context, t *testing.T, pool *pgxpool.Pool, application string, blocker int32) int32 {
+	t.Helper()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var pid int32
+		err := pool.QueryRow(ctx, `SELECT pid FROM pg_stat_activity WHERE application_name=$1 AND $2=ANY(pg_blocking_pids(pid))`, application, blocker).Scan(&pid)
+		if err == nil {
+			return pid
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for database lock: %v", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func TestPostgresCreateReferrerLock(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name            string
+		archiveFirst    bool
+		rollbackArchive bool
+		cancelIssuance  bool
+	}{
+		{name: "archive commits before issuance", archiveFirst: true},
+		{name: "archive rolls back before issuance", archiveFirst: true, rollbackArchive: true},
+		{name: "canceled issuance reports database error", archiveFirst: true, cancelIssuance: true},
+		{name: "issuance commits before archive"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			// An exclusive event-table lock pauses issuance; each case needs its own schema.
+			pool := database(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			ownerID, _ := owner(t, pool, "lock-owner")
+			key, err := newUUID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, _, err := (clients.Store{Pool: pool}).Create(ctx, ownerID, key, clients.Input{Name: "Referrer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			templateKey, err := newUUID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			template, _, err := (Store{Pool: pool}).SaveTemplate(ctx, ownerID, "", templateKey, TemplateInput{Name: "Template", DiscountType: "percent", Value: "12.50"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := baseInput()
+			in.ReferrerClientID = &client.ID
+			in.TemplateID = &template.ID
+			issueKey, err := newUUID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := pool.Config()
+			cfg.ConnConfig.RuntimeParams["application_name"] = "referrer-issuance"
+			issuePool, err := pgxpool.NewWithConfig(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(issuePool.Close)
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+				defer stop()
+				_ = tx.Rollback(cleanup)
+			})
+			var blocker int32
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blocker); err != nil {
+				t.Fatal(err)
+			}
+			if tt.archiveFirst {
+				if _, err := tx.Exec(ctx, `UPDATE clients SET archived=true WHERE specialist_id=$1 AND id=$2`, ownerID, client.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `LOCK TABLE coupon_events IN ACCESS EXCLUSIVE MODE`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			type result struct {
+				coupon Coupon
+				replay bool
+				err    error
+			}
+			results := make(chan result, 1)
+			issueCtx, cancelIssue := context.WithCancel(ctx)
+			defer cancelIssue()
+			go func() {
+				c, replay, err := (Store{Pool: issuePool}).Create(issueCtx, ownerID, issueKey, in)
+				results <- result{c, replay, err}
+			}()
+			issuePID := waitForBlock(ctx, t, pool, "referrer-issuance", blocker)
+			if tt.archiveFirst {
+				// While waiting on the client, issuance must already hold the template lock.
+				cfg := pool.Config()
+				cfg.ConnConfig.RuntimeParams["application_name"] = "template-update"
+				other, err := pgxpool.NewWithConfig(ctx, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(other.Close)
+				updated := make(chan error, 1)
+				go func() {
+					_, err := other.Exec(ctx, `UPDATE coupon_templates SET archived=true WHERE specialist_id=$1 AND id=$2`, ownerID, template.ID)
+					updated <- err
+				}()
+				waitForBlock(ctx, t, pool, "template-update", issuePID)
+				var got result
+				if tt.cancelIssuance {
+					cancelIssue()
+					select {
+					case got = <-results:
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+				if tt.rollbackArchive || tt.cancelIssuance {
+					err = tx.Rollback(ctx)
+				} else {
+					err = tx.Commit(ctx)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !tt.cancelIssuance {
+					select {
+					case got = <-results:
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+				if tt.cancelIssuance {
+					if !errors.Is(got.err, context.Canceled) || got.replay || got.coupon.ID != "" {
+						t.Fatalf("issuance: %+v", got)
+					}
+				} else if tt.rollbackArchive {
+					if got.err != nil || got.replay || got.coupon.ID == "" {
+						t.Fatalf("issuance: %+v", got)
+					}
+				} else if !errors.Is(got.err, ErrInvalid) || got.replay || got.coupon.ID != "" {
+					t.Fatalf("issuance: %+v", got)
+				}
+				select {
+				case err := <-updated:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			} else {
+				cfg := pool.Config()
+				cfg.ConnConfig.RuntimeParams["application_name"] = "client-archive"
+				other, err := pgxpool.NewWithConfig(ctx, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(other.Close)
+				archived := make(chan error, 1)
+				go func() {
+					_, err := other.Exec(ctx, `UPDATE clients SET archived=true WHERE specialist_id=$1 AND id=$2`, ownerID, client.ID)
+					archived <- err
+				}()
+				waitForBlock(ctx, t, pool, "client-archive", issuePID)
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case got := <-results:
+					if got.err != nil || got.replay || got.coupon.ID == "" {
+						t.Fatalf("issuance: %+v", got)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				select {
+				case err := <-archived:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			want := 1
+			if tt.archiveFirst && !tt.rollbackArchive {
+				want = 0
+			}
+			var coupons, events int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM coupons WHERE specialist_id=$1 AND creation_key=$2`, ownerID, issueKey).Scan(&coupons); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM coupon_events WHERE specialist_id=$1`, ownerID).Scan(&events); err != nil {
+				t.Fatal(err)
+			}
+			if coupons != want || events != want {
+				t.Fatalf("persisted coupons=%d events=%d, want %d", coupons, events, want)
+			}
+		})
+	}
+}
+
+func TestPostgresCreateReferrerValidationAndReplay(t *testing.T) {
+	t.Parallel()
+	pool := database(t)
+	tests := []struct {
+		name     string
+		referrer string
+		wantErr  error
+	}{
+		{name: "without a referrer"},
+		{name: "with an active referrer", referrer: "active"},
+		{name: "with an archived referrer", referrer: "archived", wantErr: ErrInvalid},
+		{name: "with another specialist's referrer", referrer: "foreign", wantErr: ErrInvalid},
+		{name: "with a missing referrer", referrer: "missing", wantErr: ErrInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			login, err := newUUID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownerID, _ := owner(t, pool, login)
+			clientOwner := ownerID
+			if tt.referrer == "foreign" {
+				clientOwner, _ = owner(t, pool, "foreign-"+login)
+			}
+			key, err := newUUID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, _, err := (clients.Store{Pool: pool}).Create(ctx, clientOwner, key, clients.Input{Name: "Referrer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.referrer == "archived" {
+				if _, err := pool.Exec(ctx, `UPDATE clients SET archived=true WHERE id=$1`, client.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in := baseInput()
+			if tt.referrer == "missing" {
+				client.ID, err = newUUID()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.referrer != "" {
+				in.ReferrerClientID = &client.ID
+			}
+			issueKey, err := newUUID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := Store{Pool: pool}
+			got, replay, err := store.Create(ctx, ownerID, issueKey, in)
+			if !errors.Is(err, tt.wantErr) || replay {
+				t.Fatalf("create: replay=%v err=%v", replay, err)
+			}
+			want := 0
+			if tt.wantErr == nil {
+				want = 1
+				if got.ID == "" || (in.ReferrerClientID == nil) != (got.ReferrerClientID == nil) {
+					t.Fatalf("unexpected coupon: %+v", got)
+				}
+				if in.ReferrerClientID != nil && *got.ReferrerClientID != *in.ReferrerClientID {
+					t.Fatal("incorrect referrer")
+				}
+				if tt.referrer == "active" {
+					if _, err := pool.Exec(ctx, `UPDATE clients SET archived=true WHERE id=$1`, client.ID); err != nil {
+						t.Fatal(err)
+					}
+					again, replay, err := store.Create(ctx, ownerID, issueKey, in)
+					if err != nil || !replay || again.ID != got.ID {
+						t.Fatalf("replay: %+v %v %v", again, replay, err)
+					}
+					changed := in
+					changed.Value = "13"
+					_, replay, err = store.Create(ctx, ownerID, issueKey, changed)
+					if !errors.Is(err, ErrConflict) || replay {
+						t.Fatalf("conflict: %v %v", replay, err)
+					}
+				}
+			} else if got.ID != "" {
+				t.Fatalf("unexpected coupon: %+v", got)
+			}
+			var count, events int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM coupons WHERE specialist_id=$1`, ownerID).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM coupon_events WHERE specialist_id=$1`, ownerID).Scan(&events); err != nil {
+				t.Fatal(err)
+			}
+			if count != want || events != want {
+				t.Fatalf("coupons=%d events=%d, want %d", count, events, want)
+			}
+		})
 	}
 }
