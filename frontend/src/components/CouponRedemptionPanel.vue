@@ -16,6 +16,7 @@ const emit = defineEmits<{
   pending: [value: boolean]
 }>()
 const code = ref('')
+const link = ref('')
 const coupon = ref<Coupon | null>(null)
 const notFound = ref(false)
 const stage = ref<'input' | 'details' | 'recipient' | 'result'>('input')
@@ -72,7 +73,9 @@ async function request(path: string, body?: unknown) {
     throw new Error(
       response.status === 429
         ? 'Слишком много запросов. Подождите минуту.'
-        : 'Не удалось проверить купон. Повторите попытку.',
+        : response.status === 404
+          ? 'Купон не найден в вашем кабинете. Проверьте специалиста на публичной карточке.'
+          : 'Не удалось проверить купон. Повторите попытку.',
     )
   return response.json()
 }
@@ -109,6 +112,47 @@ async function openCode(value: string) {
   stage.value = 'input'
   await find()
   return true
+}
+async function findLink() {
+  if (busy.value || pending.value || props.blocked) return
+  let id: string
+  try {
+    const url = new URL(link.value.trim())
+    const match = url.pathname.match(
+      /^\/c\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i,
+    )
+    if (
+      url.origin !== window.location.origin ||
+      url.username ||
+      url.password ||
+      !match
+    )
+      throw new Error()
+    id = match[1]!
+  } catch {
+    error.value =
+      'Вставьте полную ссылку на купон этого сервиса — такую, как в карточке клиента.'
+    return
+  }
+  busy.value = true
+  error.value = ''
+  coupon.value = null
+  notFound.value = false
+  resultStatus.value = null
+  revision.value = 0
+  try {
+    const detail = await request(`/${id}`)
+    if (!alive) return
+    coupon.value = detail.coupon
+    code.value = detail.coupon.code
+    busy.value = false
+    await goTo('details')
+  } catch (e) {
+    if (alive)
+      error.value = e instanceof Error ? e.message : 'Нет связи с сервисом.'
+  } finally {
+    if (alive) busy.value = false
+  }
 }
 function pendingChanged(value: boolean) {
   pending.value = value
@@ -228,11 +272,36 @@ onBeforeUnmount(() => {
         записи применения.
       </p>
     </form>
+    <details v-show="stage === 'input'" class="lookup-guide link-lookup">
+      <summary>Проверить по ссылке на купон</summary>
+      <form @submit.prevent="findLink">
+        <label for="redeem-link">Публичная ссылка на купон</label>
+        <input
+          id="redeem-link"
+          v-model="link"
+          type="url"
+          required
+          maxlength="2048"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          placeholder="Вставьте ссылку из карточки"
+          :disabled="busy || pending || blocked"
+        />
+        <button class="secondary" :disabled="busy || pending || blocked">
+          Проверить ссылку
+        </button>
+      </form>
+      <p>
+        Проверяем именно этот купон в вашем кабинете, а не совпадение короткого
+        номера. Открытие ссылки ничего не расходует.
+      </p>
+    </details>
     <details v-show="stage === 'input'" class="lookup-guide">
       <summary>Клиент показывает QR-код?</summary>
       <p>
-        Откройте ссылку обычной камерой телефона и найдите шестизначный номер на
-        странице купона. Сканирование внутри кабинета пока недоступно.
+        Откройте ссылку обычной камерой телефона. Затем вставьте ее выше или
+        введите номер с карточки. Сканирование внутри кабинета пока недоступно.
       </p>
     </details>
     <p v-if="error" class="error" role="alert">{{ error }}</p>

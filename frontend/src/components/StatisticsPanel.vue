@@ -29,6 +29,9 @@ const percent = computed(() =>
       }).format(summary.value.used_coupons / summary.value.issued_coupons)
     : '—',
 )
+const unused = computed(() =>
+  summary.value ? summary.value.issued_coupons - summary.value.used_coupons : 0,
+)
 async function load() {
   controller?.abort()
   const current = new AbortController()
@@ -109,9 +112,43 @@ onBeforeUnmount(() => {
         }}
         (МСК)
       </p>
-      <p v-if="!summary.issued_coupons" class="statistics-empty">
-        Купонов пока нет. Создайте первый купон в разделе «Купоны».
-      </p>
+      <section class="statistics-next" aria-labelledby="statistics-next-title">
+        <div>
+          <p class="eyebrow">От цифр к действиям</p>
+          <h3 id="statistics-next-title">
+            {{
+              !summary.issued_coupons
+                ? 'Начните с первого купона'
+                : unused
+                  ? 'Посмотрите купоны без применений'
+                  : 'Все выданные купоны имеют применения'
+            }}
+          </h3>
+          <p v-if="!summary.issued_coupons">
+            Выдайте первый купон с понятными условиями. После фактического
+            приема подтвердите применение — оно попадет в этот отчет.
+          </p>
+          <p v-else-if="unused">
+            {{ integer.format(unused) }} из
+            {{ integer.format(summary.issued_coupons) }} купонов сейчас без
+            неотмененных применений. Среди них могут быть истекшие, отозванные и
+            купоны с отмененными операциями — это не список клиентов для
+            рассылки.
+          </p>
+          <p v-else>
+            Каждый купон имеет хотя бы одно неотмененное применение. Это не
+            число всех посещений. Следующую выдачу можно подготовить по условиям
+            существующего купона.
+          </p>
+        </div>
+        <button
+          class="primary"
+          type="button"
+          @click="emit('coupons', unused ? 'unused' : 'all')"
+        >
+          {{ unused ? 'Разобрать купоны без применений' : 'Открыть купоны' }}
+        </button>
+      </section>
       <div class="statistics-grid">
         <article class="statistic-card">
           <h3>Выдано купонов</h3>

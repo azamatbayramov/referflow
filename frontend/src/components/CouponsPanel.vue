@@ -4,7 +4,7 @@ import CouponTermsFields from './CouponTermsFields.vue'
 import {
   copyTerms,
   emptyTerms,
-  type IssuanceTerms,
+  type CouponTerms,
   type CouponTemplate,
 } from '../coupon-terms'
 import CouponShare from './CouponShare.vue'
@@ -88,6 +88,18 @@ const form = ref(false),
   reason = ref(''),
   confirmRevoke = ref(false)
 const draft = ref<Input>(empty())
+const copiedFrom = ref('')
+const views = [
+  { title: 'Все', state: 'all', usage: 'all' },
+  { title: 'Доступные', state: 'available', usage: 'all' },
+  { title: 'Без применений', state: 'all', usage: 'unused' },
+  { title: 'С применениями', state: 'all', usage: 'used' },
+] as const
+function selectView(view: (typeof views)[number]) {
+  state.value = view.state
+  usage.value = view.usage
+  void load()
+}
 const clientQuery = ref(''),
   clients = ref<Client[]>([]),
   clientLoading = ref(false)
@@ -206,7 +218,7 @@ async function focusEditor() {
   editorTitle.value?.focus({ preventScroll: true })
   editor.value?.scrollIntoView({ block: 'start' })
 }
-async function create(terms?: IssuanceTerms) {
+async function create(terms?: CouponTerms & { template_id?: string | null }) {
   if (
     busy.value ||
     frozen.value ||
@@ -215,7 +227,7 @@ async function create(terms?: IssuanceTerms) {
     historyPending.value
   )
     return
-  listScroll = window.scrollY
+  if (!selected.value && !form.value) listScroll = window.scrollY
   clientController?.abort()
   clientLoading.value = false
   draft.value = {
@@ -229,6 +241,7 @@ async function create(terms?: IssuanceTerms) {
   form.value = true
   error.value = ''
   notice.value = ''
+  copiedFrom.value = ''
   clients.value = []
   clientQuery.value = ''
   referrer.value = null
@@ -238,6 +251,11 @@ async function create(terms?: IssuanceTerms) {
   await focusEditor()
   void loadSuggestions()
   return true
+}
+async function duplicate() {
+  const source = selected.value
+  if (!source) return
+  if (await create(copyTerms(source))) copiedFrom.value = source.code
 }
 async function loadSuggestions() {
   suggestionError.value = ''
@@ -571,6 +589,18 @@ onBeforeUnmount(() => {
           placeholder="Номер купона"
         /><button class="primary" :disabled="loading">Найти</button>
       </form>
+      <div class="quick-views" role="group" aria-label="Быстрый выбор купонов">
+        <button
+          v-for="view in views"
+          :key="view.title"
+          type="button"
+          :aria-pressed="state === view.state && usage === view.usage"
+          :disabled="loading"
+          @click="selectView(view)"
+        >
+          {{ view.title }}
+        </button>
+      </div>
       <details class="coupon-filters">
         <summary>
           Фильтры<span v-if="filterCount"> · {{ filterCount }}</span>
@@ -707,12 +737,35 @@ onBeforeUnmount(() => {
         <h2 id="coupon-editor-title" ref="editorTitle" tabindex="-1">
           {{ form ? 'Выдать купон' : `Купон № ${selected?.code}` }}
         </h2>
+        <button
+          v-if="selected && !form"
+          class="secondary"
+          type="button"
+          :disabled="
+            busy ||
+            !!frozen ||
+            frozenRevoke !== null ||
+            usePending ||
+            historyPending
+          "
+          @click="duplicate"
+        >
+          Выдать похожий
+        </button>
       </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="notice" class="success" role="status">{{ notice }}</p>
       <div v-if="form" class="coupon-create-card">
         <form v-if="form" :aria-busy="busy" @submit.prevent="save">
           <fieldset class="coupon-fields" :disabled="busy || !!frozen">
+            <div v-if="copiedFrom" class="copy-origin" role="note">
+              <strong>На основе купона № {{ copiedFrom }}</strong>
+              <p>
+                Это новый самостоятельный купон. Скопированы только условия,
+                включая прежнюю дату окончания. Будет новый номер и отдельный
+                учет применений; рекомендателя выберите заново.
+              </p>
+            </div>
             <p class="form-introduction">
               Один купон — одна ссылка и номер. Сначала задайте условия, затем
               передайте его клиенту.

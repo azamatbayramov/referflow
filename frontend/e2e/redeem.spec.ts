@@ -2,6 +2,144 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { manage } from './helpers'
 
+test('public links resolve the owned UUID without short-number fallback or external requests', async ({
+  page,
+  context,
+  request,
+  baseURL,
+}, info) => {
+  const origin = new URL(baseURL!).origin
+  const accounts = ['link-owner', 'link-foreign'].map((prefix) => {
+    const login = `${prefix}-${randomBytes(8).toString('hex')}`
+    const password = randomBytes(12).toString('base64url')
+    manage(
+      [
+        'create-user',
+        '--login',
+        login,
+        '--name',
+        'Специалист ссылки',
+        '--password-stdin',
+      ],
+      password,
+    )
+    return { login, password }
+  })
+  const ownerSession = await context.request.post('/api/auth/login', {
+    headers: { Origin: origin },
+    data: accounts[0],
+  })
+  expect(ownerSession.status()).toBe(200)
+  const owner = await ownerSession.json()
+  const foreignSession = await request.post('/api/auth/login', {
+    headers: { Origin: origin },
+    data: accounts[1],
+  })
+  expect(foreignSession.status()).toBe(200)
+  const foreign = await foreignSession.json()
+  const ownResponse = await context.request.post('/api/coupons', {
+    headers: {
+      Origin: origin,
+      'X-CSRF-Token': owner.csrf_token,
+      'Idempotency-Key': randomUUID(),
+    },
+    data: {
+      discount_type: 'percent',
+      value: '17',
+      restrictions: 'Условия именно этого купона',
+    },
+  })
+  expect(ownResponse.status()).toBe(201)
+  const own = await ownResponse.json()
+  const foreignResponse = await request.post('/api/coupons', {
+    headers: {
+      Origin: origin,
+      'X-CSRF-Token': foreign.csrf_token,
+      'Idempotency-Key': randomUUID(),
+    },
+    data: { discount_type: 'percent', value: '29' },
+  })
+  expect(foreignResponse.status()).toBe(201)
+  const other = await foreignResponse.json()
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Применить', exact: true }).click()
+  const workspace = page.getByRole('region', {
+    name: 'Применение купона',
+    exact: true,
+  })
+  await workspace
+    .getByText('Проверить по ссылке на купон', { exact: true })
+    .click()
+  const link = workspace.getByLabel('Публичная ссылка на купон', {
+    exact: true,
+  })
+  const check = workspace.getByRole('button', {
+    name: 'Проверить ссылку',
+    exact: true,
+  })
+  const reads: string[] = []
+  const origins: string[] = []
+  page.on('request', (req) => {
+    if (req.url().includes('/api/coupons/'))
+      reads.push(new URL(req.url()).pathname)
+    origins.push(new URL(req.url()).origin)
+  })
+  await link.fill(`https://example.com/c/${own.id}`)
+  await check.click()
+  await expect(workspace.getByRole('alert')).toContainText(
+    'ссылку на купон этого сервиса',
+  )
+  expect(reads).toEqual([])
+  await link.fill(`${origin}/c/not-a-coupon`)
+  await check.click()
+  await expect(workspace.getByRole('alert')).toContainText(
+    'ссылку на купон этого сервиса',
+  )
+  expect(reads).toEqual([])
+  await link.fill(`${origin}/c/${other.id}`)
+  await check.click()
+  await expect(workspace.getByRole('alert')).toContainText(
+    'не найден в вашем кабинете',
+  )
+  expect(reads).toEqual([`/api/coupons/${other.id}`])
+  await expect(
+    workspace.getByRole('button', { name: 'Выбрать получателя', exact: true }),
+  ).not.toBeVisible()
+  await link.fill(`${origin}/c/${own.id}?source=shared#coupon`)
+  await page.screenshot({
+    path: info.outputPath('lookup-by-link.png'),
+    fullPage: true,
+  })
+  await check.click()
+  await expect(
+    workspace.getByRole('heading', { name: 'Условия купона', exact: true }),
+  ).toBeFocused()
+  await expect(
+    workspace.getByRole('heading', {
+      name: `Купон № ${own.code} · 17 %`,
+      exact: true,
+    }),
+  ).toBeVisible()
+  await expect(
+    workspace
+      .locator('.coupon-summary')
+      .getByText('Условия именно этого купона', { exact: true }),
+  ).toBeVisible()
+  expect(reads).toEqual([`/api/coupons/${other.id}`, `/api/coupons/${own.id}`])
+  expect(origins.every((value) => value === origin)).toBe(true)
+  const detail = await (
+    await context.request.get(`/api/coupons/${own.id}`)
+  ).json()
+  expect(detail.coupon.used_count).toBe(0)
+  expect(detail.events).toHaveLength(1)
+  await page.setViewportSize({ width: 320, height: 800 })
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true)
+})
+
 test('first-visit coupons reject other coupon uses and recheck a stale preview', async ({
   page,
   context,

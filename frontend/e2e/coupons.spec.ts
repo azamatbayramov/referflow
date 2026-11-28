@@ -24,6 +24,205 @@ async function login(page: Page) {
     page.getByRole('heading', { name: 'Купоны', exact: true }),
   ).toBeVisible()
 }
+test('similar issuance copies only conditions and quick views preserve the number', async ({
+  page,
+  context,
+  baseURL,
+}, info) => {
+  await login(page)
+  const session = await (await context.request.get('/api/auth/session')).json()
+  const headers = {
+    Origin: new URL(baseURL!).origin,
+    'X-CSRF-Token': session.csrf_token,
+  }
+  const post = async (path: string, data: unknown) => {
+    const response = await context.request.post(path, {
+      headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
+      data,
+    })
+    expect(response.status()).toBe(201)
+    return response.json()
+  }
+  const terms = {
+    discount_type: 'fixed',
+    value: '250.50',
+    total_limit: 3,
+    per_client_limit: 1,
+    first_visit_only: true,
+    expires_on: '2099-11-30',
+    restrictions: 'Только консультация\nВсе условия остаются видимыми',
+  }
+  const template = await post('/api/coupons/templates', {
+    ...terms,
+    name: 'Исходный шаблон',
+  })
+  const referrer = await post('/api/clients', {
+    name: 'Исходный рекомендатель',
+  })
+  const recipient = await post('/api/clients', { name: 'Исходный получатель' })
+  const source = await post('/api/coupons', {
+    ...terms,
+    template_id: template.id,
+    referrer_client_id: referrer.id,
+  })
+  await post('/api/redemptions', {
+    coupon_id: source.id,
+    client_id: recipient.id,
+    single_coupon_confirmed: true,
+    first_visit_confirmed: true,
+  })
+  expect(
+    (
+      await context.request.post(`/api/coupons/${source.id}/revoke`, {
+        headers,
+        data: { reason: 'Завершен исходный выпуск' },
+      })
+    ).status(),
+  ).toBe(200)
+  const available = await post('/api/coupons', {
+    discount_type: 'percent',
+    value: '5',
+  })
+  const expired = await post('/api/coupons', {
+    discount_type: 'percent',
+    value: '6',
+    expires_on: '2020-01-01',
+  })
+  await page.getByLabel('Номер купона', { exact: true }).fill(source.code)
+  await page.getByRole('button', { name: 'Найти', exact: true }).click()
+  await page
+    .getByRole('button', { name: new RegExp(`№ ${source.code}.*Открыть`) })
+    .click()
+  await page
+    .getByRole('button', { name: 'Выдать похожий', exact: true })
+    .click()
+  await expect(
+    page.getByRole('heading', { name: 'Выдать купон', exact: true }),
+  ).toBeFocused()
+  await expect(
+    page.getByText(`На основе купона № ${source.code}`, { exact: true }),
+  ).toBeVisible()
+  await expect(page.getByLabel('Скидка, ₽', { exact: true })).toHaveValue(
+    '250.50',
+  )
+  await expect(
+    page.getByLabel('Всего использований', { exact: true }),
+  ).toHaveValue('3')
+  await expect(
+    page.getByLabel('Использований на клиента', { exact: true }),
+  ).toHaveValue('1')
+  await expect(
+    page.getByLabel('Только первое посещение специалиста', { exact: true }),
+  ).toBeChecked()
+  await expect(
+    page.getByLabel('Последний день действия', { exact: true }),
+  ).toHaveValue(terms.expires_on)
+  await expect(
+    page.getByLabel('Ограничения по услугам (необязательно)'),
+  ).toHaveValue(terms.restrictions)
+  await expect(
+    page.getByRole('button', { name: 'Отвязать шаблон', exact: true }),
+  ).toHaveCount(0)
+  await expect(
+    page.getByLabel('Кто передаст купон', { exact: true }),
+  ).toHaveCount(0)
+  const before = await (
+    await context.request.post('/api/coupons/search', { headers, data: {} })
+  ).json()
+  expect(before.items).toHaveLength(3)
+  await page.screenshot({
+    path: info.outputPath('similar-coupon-review.png'),
+    fullPage: true,
+  })
+  const bodies: string[] = [],
+    keys: string[] = []
+  await page.route('**/api/coupons', async (route) => {
+    bodies.push(route.request().postData()!)
+    keys.push(route.request().headers()['idempotency-key']!)
+    if (bodies.length === 1) {
+      expect((await route.fetch()).status()).toBe(201)
+      await route.abort('failed')
+    } else await route.continue()
+  })
+  await page.getByRole('button', { name: 'Выдать купон', exact: true }).click()
+  await expect(
+    page.getByRole('button', { name: 'Повторить создание', exact: true }),
+  ).toBeVisible()
+  await expect(page.getByLabel('Скидка, ₽', { exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Статистика', exact: true }).click()
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  await page
+    .getByRole('button', { name: 'Повторить создание', exact: true })
+    .click()
+  await expect(page.getByText('Купон выдан.', { exact: true })).toBeVisible()
+  expect(bodies).toHaveLength(2)
+  expect(bodies[1]).toBe(bodies[0])
+  expect(keys[1]).toBe(keys[0])
+  const all = await (
+    await context.request.post('/api/coupons/search', { headers, data: {} })
+  ).json()
+  expect(all.items).toHaveLength(4)
+  const copy = all.items.find(
+    (c: { id: string }) =>
+      ![source.id, available.id, expired.id].includes(c.id),
+  )
+  expect(copy).toMatchObject({
+    ...terms,
+    used_count: 0,
+    status: 'available',
+    template_id: null,
+    referrer_client_id: null,
+  })
+  expect(copy.code).not.toBe(source.code)
+  const original = await (
+    await context.request.get(`/api/coupons/${source.id}`)
+  ).json()
+  expect(original.coupon).toMatchObject({
+    used_count: 1,
+    status: 'revoked',
+    template_id: template.id,
+    referrer_client_id: referrer.id,
+  })
+  await page
+    .getByRole('button', { name: '← Назад к купонам', exact: true })
+    .click()
+  const views = page.getByRole('group', {
+    name: 'Быстрый выбор купонов',
+    exact: true,
+  })
+  await views.getByRole('button', { name: 'Доступные', exact: true }).click()
+  await expect(page.getByLabel('Номер купона', { exact: true })).toHaveValue(
+    source.code,
+  )
+  await expect(
+    page.getByRole('heading', { name: 'Купоны не найдены', exact: true }),
+  ).toBeVisible()
+  await page.getByLabel('Номер купона', { exact: true }).fill('')
+  await page.getByRole('button', { name: 'Найти', exact: true }).click()
+  await expect(page.locator('.coupon-list > li')).toHaveCount(2)
+  await expect(page.locator('.coupon-list')).not.toContainText(source.code)
+  await expect(page.locator('.coupon-list')).not.toContainText(expired.code)
+  await views
+    .getByRole('button', { name: 'С применениями', exact: true })
+    .click()
+  await expect(page.locator('.coupon-list > li')).toHaveCount(1)
+  await expect(page.locator('.coupon-list')).toContainText(source.code)
+  await views
+    .getByRole('button', { name: 'Без применений', exact: true })
+    .click()
+  await expect(page.locator('.coupon-list > li')).toHaveCount(3)
+  await expect(page.locator('.coupon-list')).not.toContainText(source.code)
+  await page.setViewportSize({ width: 320, height: 800 })
+  await page.screenshot({
+    path: info.outputPath('quick-coupon-views.png'),
+    fullPage: true,
+  })
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true)
+})
 test('issue percent coupon, find generated code, inspect terms and permanently revoke', async ({
   page,
   context,

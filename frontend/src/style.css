@@ -715,6 +715,59 @@ details[open] > summary {
 }
 
 /* Coupon search, issue, details and templates. */
+.quick-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: fit-content;
+  padding: 4px;
+  margin-bottom: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #ebedef;
+}
+.quick-views button {
+  min-height: 48px;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 550;
+}
+.quick-views button[aria-pressed='true'] {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 2px 5px #1d1d1f08;
+}
+.copy-origin {
+  padding: var(--space-4);
+  margin-bottom: var(--space-6);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  font-size: 14px;
+}
+.copy-origin p {
+  margin: 8px 0 0;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+.link-lookup form {
+  padding: var(--space-4);
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.link-lookup input {
+  min-width: 0;
+}
+.link-lookup .secondary {
+  width: 100%;
+}
 .coupon-search-bar,
 .coupon-filters {
   max-width: 720px;
@@ -1863,6 +1916,31 @@ details[open] > summary {
 }
 
 /* Statistics: numbers remain primary, definitions remain fully visible. */
+.statistics-next {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-6);
+  padding: 28px;
+  border: 1px solid #d9e5dd;
+  border-radius: var(--radius);
+  background: linear-gradient(125deg, #edf4ef, var(--surface));
+}
+.statistics-next .eyebrow {
+  margin-bottom: var(--space-2);
+}
+.statistics-next h3 {
+  margin-bottom: var(--space-3);
+}
+.statistics-next p:last-child {
+  max-width: 640px;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 14px;
+}
+.statistics-next .primary {
+  max-width: 240px;
+}
 .statistics-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1915,12 +1993,6 @@ details[open] > summary {
 }
 .statistics-notes p:last-child {
   margin-bottom: 0;
-}
-.statistics-empty {
-  padding: var(--space-4);
-  border: 1px dashed #aabeb0;
-  border-radius: var(--radius-sm);
-  color: var(--ink-muted);
 }
 .statistics-section > .field-help {
   margin-top: 0;
@@ -2060,7 +2132,17 @@ details[open] > summary {
     display: block;
   }
   .editor-heading {
+    flex-wrap: wrap;
     gap: var(--space-3);
+  }
+  .statistics-next {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 20px;
+    gap: var(--space-4);
+  }
+  .statistics-next .primary {
+    width: 100%;
+    max-width: none;
   }
   .editor-heading h3 {
     font-size: 20px;
@@ -2108,6 +2190,14 @@ details[open] > summary {
   }
 }
 @media (max-width: 540px) {
+  .quick-views {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .quick-views button {
+    padding-inline: 8px;
+  }
   .limit-presets {
     grid-template-columns: minmax(0, 1fr);
   }
