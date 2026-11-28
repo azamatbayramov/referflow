@@ -10,17 +10,41 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/azamatbayramov/referflow/backend/internal/auth"
 	"github.com/azamatbayramov/referflow/backend/migrations"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+type eventQueryBarrier struct {
+	reached chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *eventQueryBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "FROM client_events") {
+		b.once.Do(func() {
+			close(b.reached)
+			select {
+			case <-b.release:
+			case <-ctx.Done():
+			}
+		})
+	}
+	return ctx
+}
+
+func (*eventQueryBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func database(t *testing.T) *pgxpool.Pool {
 	t.Helper()
@@ -292,5 +316,110 @@ func TestPostgresConcurrentEditsAndSearchPages(t *testing.T) {
 	}
 	if _, err := store.Search(ctx, ownerID, Search{Query: "%' OR 1=1 --"}); err != nil {
 		t.Fatal("literal search failed", err)
+	}
+}
+
+func TestPostgresGetHistoryMatchesReadVersion(t *testing.T) {
+	t.Parallel()
+	pool := database(t)
+	tests := []struct {
+		name string
+	}{
+		{name: "concurrent update preserves the 50 events at the read version"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+
+			ownerID, _ := owner(t, pool, "history-version")
+			writer := Store{Pool: pool}
+			key, err := newUUID()
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, _, err := writer.Create(ctx, ownerID, key, Input{Name: "Version 1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for version := int64(1); version < 50; version++ {
+				client, err = writer.Update(ctx, ownerID, client.ID, Input{Name: fmt.Sprintf("Version %d", version+1), Version: version})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			barrier := &eventQueryBarrier{reached: make(chan struct{}), release: make(chan struct{})}
+			cfg := pool.Config()
+			cfg.ConnConfig.Tracer = barrier
+			readerPool, err := pgxpool.NewWithConfig(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(barrier.release) }) }
+			t.Cleanup(func() {
+				release()
+				readerPool.Close()
+			})
+			type result struct {
+				client Client
+				events []Event
+				err    error
+			}
+			results := make(chan result, 1)
+			go func() {
+				c, events, err := (Store{Pool: readerPool}).Get(ctx, ownerID, client.ID)
+				results <- result{c, events, err}
+			}()
+			select {
+			case <-barrier.reached:
+			case <-ctx.Done():
+				t.Fatal("event query did not reach the barrier:", ctx.Err())
+			}
+			updated, err := writer.Update(ctx, ownerID, client.ID, Input{Name: "Version 51", Version: 50})
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			var old result
+			select {
+			case old = <-results:
+			case <-ctx.Done():
+				t.Fatal("interrupted Get did not finish:", ctx.Err())
+			}
+			if old.err != nil {
+				t.Fatal(old.err)
+			}
+			if old.client != client || old.client.Version != 50 || old.client.Name != "Version 50" {
+				t.Fatalf("unexpected earlier client: %+v", old.client)
+			}
+			checkEvents := func(events []Event, latest int64) {
+				t.Helper()
+				if len(events) != 50 {
+					t.Fatalf("got %d events, want 50", len(events))
+				}
+				for i, event := range events {
+					version := latest - int64(i)
+					action := "updated"
+					if version == 1 {
+						action = "created"
+					}
+					if event.Version != version || event.Action != action || event.OccurredAt.IsZero() {
+						t.Fatalf("event %d: got %+v, want version %d and action %s", i, event, version, action)
+					}
+				}
+			}
+			checkEvents(old.events, 50)
+			current, events, err := writer.Get(ctx, ownerID, client.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if current != updated || current.Version != 51 || current.Name != "Version 51" {
+				t.Fatalf("unexpected current client: %+v", current)
+			}
+			checkEvents(events, 51)
+		})
 	}
 }
