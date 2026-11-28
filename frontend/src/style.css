@@ -1826,6 +1826,7 @@ textarea {
   display: grid;
   justify-items: center;
   gap: 16px;
+  margin-top: 24px;
   padding: 32px 24px;
   border: 1px solid #d7dfd1;
   border-radius: 20px;
