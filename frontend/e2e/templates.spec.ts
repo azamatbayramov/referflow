@@ -128,6 +128,22 @@ test('immutable templates retain coupon sources and survive archiving', async ({
     path: info.outputPath('template-menu.png'),
     fullPage: true,
   })
+  await page.keyboard.press('Escape')
+  const actions = page.getByRole('button', {
+    name: 'Действия: Близким Тестовый',
+    exact: true,
+  })
+  await expect(actions).toBeFocused()
+  await expect(actions).toHaveAttribute('aria-expanded', 'false')
+  await expect(
+    page.getByRole('button', { name: 'Созданные купоны', exact: true }),
+  ).toHaveCount(0)
+  await actions.click()
+  await page
+    .getByRole('heading', { name: 'Шаблоны купонов', exact: true })
+    .click()
+  await expect(actions).toHaveAttribute('aria-expanded', 'false')
+  await actions.click()
   await page
     .getByRole('button', { name: 'Созданные купоны', exact: true })
     .click()

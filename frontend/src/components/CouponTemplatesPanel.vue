@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CouponTermsFields from './CouponTermsFields.vue'
 import EmptyState from './EmptyState.vue'
+import CouponDraftReview from './CouponDraftReview.vue'
+import LoadFailure from './LoadFailure.vue'
 import {
   copyTerms,
   emptyTerms,
@@ -32,6 +34,8 @@ const query = ref(''),
 const loading = ref(false),
   busy = ref(false),
   editing = ref(false)
+const loadError = ref('')
+let retryReset = true
 const selected = ref<CouponTemplate | null>(null)
 const draft = ref<Draft>(empty())
 const error = ref(''),
@@ -48,6 +52,26 @@ let alive = true
 let listController: AbortController | undefined
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 const menu = ref('')
+const root = ref<HTMLElement | null>(null)
+function dismissMenu(event: Event) {
+  if (!menu.value) return
+  if (event instanceof KeyboardEvent && event.key !== 'Escape') return
+  if (
+    event instanceof PointerEvent &&
+    event.target instanceof Element &&
+    event.target.closest('.template-menu')
+  )
+    return
+  const trigger = root.value?.querySelector<HTMLButtonElement>(
+    'button[aria-expanded="true"]',
+  )
+  menu.value = ''
+  if (event instanceof KeyboardEvent) trigger?.focus()
+}
+onMounted(() => {
+  document.addEventListener('pointerdown', dismissMenu)
+  document.addEventListener('keydown', dismissMenu)
+})
 function empty(): Draft {
   return { ...emptyTerms(), name: '', version: 0, archived: false }
 }
@@ -107,6 +131,8 @@ async function load(reset = true) {
   const controller = new AbortController()
   listController = controller
   loading.value = true
+  loadError.value = ''
+  retryReset = reset
   const next = reset ? 0 : offset.value + 50
   try {
     const page = await api(
@@ -125,7 +151,7 @@ async function load(reset = true) {
     hasMore.value = page.has_more
     offset.value = next
   } catch (e) {
-    if (alive && !controller.signal.aborted) error.value = message(e)
+    if (alive && !controller.signal.aborted) loadError.value = message(e)
   } finally {
     if (alive && !controller.signal.aborted) loading.value = false
   }
@@ -253,13 +279,15 @@ watch(
   { immediate: true },
 )
 onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', dismissMenu)
+  document.removeEventListener('keydown', dismissMenu)
   alive = false
   listController?.abort()
   clearTimeout(searchTimer)
 })
 </script>
 <template>
-  <section aria-label="Шаблоны купонов">
+  <section ref="root" aria-label="Шаблоны купонов">
     <template v-if="!editing">
       <div class="clients-title-row workspace-heading">
         <div>
@@ -289,13 +317,18 @@ onBeforeUnmount(() => {
       </form>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="loading" role="status">Загружаем шаблоны…</p>
+      <LoadFailure
+        v-else-if="loadError"
+        :message="loadError"
+        @retry="load(retryReset)"
+      />
       <EmptyState
         v-else-if="!items.length"
         kind="template"
         title="Шаблоны не найдены"
         description="Создайте шаблон или измените поиск."
       />
-      <ul class="template-list">
+      <ul v-if="!loading && !loadError" class="template-list">
         <li
           v-for="t in items"
           :key="t.id"
@@ -309,14 +342,15 @@ onBeforeUnmount(() => {
                 type="button"
                 :aria-label="`Действия: ${t.name}`"
                 :aria-expanded="menu === t.id"
+                :aria-controls="`template-actions-${t.id}`"
                 @click="menu = menu === t.id ? '' : t.id"
               >
                 ⋯
               </button>
               <div
                 v-if="menu === t.id"
+                :id="`template-actions-${t.id}`"
                 class="template-menu-actions"
-                @keydown.esc="menu = ''"
               >
                 <button
                   class="text-button"
@@ -383,7 +417,7 @@ onBeforeUnmount(() => {
         </li>
       </ul>
       <button
-        v-if="hasMore"
+        v-if="hasMore && !loading && !loadError"
         class="secondary"
         type="button"
         :disabled="loading"
@@ -438,6 +472,11 @@ onBeforeUnmount(() => {
           </p>
           <CouponTermsFields v-model="draft" prefix="template" />
         </fieldset>
+        <CouponDraftReview
+          v-if="!selected"
+          :terms="frozen?.body ?? draft"
+          template
+        />
         <p v-if="frozen" class="field-help">
           Повтор сохранит те же данные один раз. После перезагрузки сначала
           проверьте список шаблонов.

@@ -201,18 +201,6 @@ onBeforeUnmount(() => {
         Проверьте купон, затем выберите получателя скидки.
       </p>
     </div>
-    <div v-show="stage === 'input'" class="scanner-placeholder" role="note">
-      <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true">
-        <path
-          d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M7 12h10"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-        />
-      </svg>
-      <strong>Сканирование QR-кода</strong
-      ><span>Камера появится здесь. Пока введите номер купона ниже.</span>
-    </div>
     <form
       v-show="stage === 'input'"
       class="coupon-search-bar redemption-number-form"
@@ -220,9 +208,7 @@ onBeforeUnmount(() => {
       aria-label="Проверка купона"
       @submit.prevent="find"
     >
-      <label class="sr-only" for="redeem-code"
-        >Номер купона для применения</label
-      >
+      <label for="redeem-code">Номер купона для применения</label>
       <input
         id="redeem-code"
         v-model="code"
@@ -237,7 +223,18 @@ onBeforeUnmount(() => {
       <button class="primary" :disabled="busy || pending || blocked">
         {{ busy ? 'Проверяем…' : 'Проверить купон' }}
       </button>
+      <p class="lookup-help">
+        Номер есть на бумажной карточке и по ссылке. Условия проверятся до
+        записи применения.
+      </p>
     </form>
+    <details v-show="stage === 'input'" class="lookup-guide">
+      <summary>Клиент показывает QR-код?</summary>
+      <p>
+        Откройте ссылку обычной камерой телефона и найдите шестизначный номер на
+        странице купона. Сканирование внутри кабинета пока недоступно.
+      </p>
+    </details>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div v-if="stage === 'details' && notFound" class="coupon-not-found">
       <div class="empty-coupon-icon" aria-hidden="true">

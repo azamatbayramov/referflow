@@ -110,8 +110,31 @@ test('issue percent coupon, find generated code, inspect terms and permanently r
   await page
     .getByLabel('Понимаю, что отзыв окончательный', { exact: true })
     .check()
+  const revokeBodies: string[] = []
+  await page.route('**/api/coupons/*/revoke', async (route) => {
+    revokeBodies.push(route.request().postData()!)
+    if (revokeBodies.length === 1) {
+      const result = await route.fetch()
+      expect(result.status()).toBe(200)
+      await route.abort('failed')
+    } else await route.continue()
+  })
   await page
     .getByRole('button', { name: 'Отозвать купон', exact: true })
+    .click()
+  await expect(
+    page.getByRole('button', { name: 'Повторить отзыв', exact: true }),
+  ).toBeVisible()
+  await expect(
+    page.getByLabel('Причина отзыва', { exact: true }),
+  ).toBeDisabled()
+  await expect(
+    page.getByRole('button', { name: '← Назад к купонам', exact: true }),
+  ).toBeDisabled()
+  await page.getByRole('button', { name: 'Шаблоны', exact: true }).click()
+  await page.getByRole('button', { name: 'Купоны', exact: true }).click()
+  await page
+    .getByRole('button', { name: 'Повторить отзыв', exact: true })
     .click()
   await expect(
     page.getByText('Купон окончательно отозван.', { exact: true }),
@@ -129,6 +152,17 @@ test('issue percent coupon, find generated code, inspect terms and permanently r
   expect(search.items[0].status).toBe('revoked')
   expect(search.items[0].used_count).toBe(0)
   expect(search.items[0].referrer_client_id).toBe(client.id)
+  expect(revokeBodies).toHaveLength(2)
+  expect(revokeBodies[1]).toBe(revokeBodies[0])
+  const detail = await (
+    await context.request.get(`/api/coupons/${search.items[0].id}`)
+  ).json()
+  expect(
+    detail.events.filter(
+      (event: { action: string }) => event.action === 'revoked',
+    ),
+  ).toHaveLength(1)
+  expect(detail.coupon.revoke_reason).toBe('Ошибка выдачи: тест')
   const override = await context.request.post('/api/coupons', {
     headers: { ...headers, 'Idempotency-Key': crypto.randomUUID() },
     data: { code, discount_type: 'fixed', value: '10' },
