@@ -1586,12 +1586,25 @@ details[open] > summary {
   font-size: 10px;
 }
 .public-card-top h1 {
-  margin: var(--space-4) 0 var(--space-6);
+  margin: var(--space-4) 0;
   font-size: 28px;
 }
 .public-card-top h1 strong {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.public-specialist {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-6);
+}
+.public-specialist span {
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+.public-specialist strong {
+  font-size: 18px;
+  font-weight: 600;
 }
 .public-card-offer {
   padding-top: var(--space-6);
@@ -2068,6 +2081,19 @@ details[open] > summary {
   .public-card-top h1 {
     font-size: 18pt;
     margin: 3mm 0;
+  }
+  .public-specialist {
+    display: block;
+    margin-bottom: 2mm;
+    line-height: 1.3;
+  }
+  .public-specialist span {
+    font-size: 8pt;
+    color: #000;
+    margin-right: 2mm;
+  }
+  .public-specialist strong {
+    font-size: 11pt;
   }
   .public-card-top,
   .public-card-offer,

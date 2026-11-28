@@ -1316,7 +1316,7 @@ paths:
       operationId: getPublicCoupon
       summary: Read public terms and current overall status by UUIDv4
       description: 'No session required; ignores cookies and does not record an event, reserve or consume a use. Separate
-        public DTO never includes clients, owner, referrer, login, usage count, audit, or revocation/cancellation
+        public DTO includes the specialist display name, but never clients, owner identifiers, referrer, login, usage count, audit, or revocation/cancellation
         reasons. UUID is a shareable read capability, not write authorization. No public short-code search. All responses
         have Cache-Control: no-store, Referrer-Policy: no-referrer and X-Robots-Tag: noindex, nofollow, noarchive.
         Database work has a two-second deadline. Overall available status does not prove individual eligibility.'
@@ -1695,6 +1695,7 @@ components:
       additionalProperties: false
       required:
       - code
+      - specialist_name
       - discount_type
       - value
       - restrictions
@@ -1710,6 +1711,12 @@ components:
           readOnly: true
           description: Server-generated six-digit number; private search only. Not globally unique.
           pattern: ^[0-9]{6}$
+        specialist_name:
+          type: string
+          readOnly: true
+          minLength: 1
+          maxLength: 120
+          description: Current specialist display name, public on the coupon, image and paper. Never a login or owner ID.
         discount_type:
           type: string
           enum:

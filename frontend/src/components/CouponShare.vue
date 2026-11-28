@@ -7,7 +7,10 @@ import {
   couponTerms,
   type PublicCoupon,
 } from '../public-coupon'
-const props = defineProps<{ id: string; coupon: PublicCoupon }>()
+const props = defineProps<{
+  id: string
+  coupon: Omit<PublicCoupon, 'specialist_name'>
+}>()
 const link = computed(() => couponLink(props.id))
 const qr = computed(() => couponQR(link.value))
 const notice = ref(''),

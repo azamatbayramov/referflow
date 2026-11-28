@@ -10,10 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// PublicCoupon deliberately has no client, owner, audit or usage-count fields.
+// PublicCoupon exposes the specialist's display name, never owner identifiers,
+// login, client data, audit or usage counts.
 // Never serialize Coupon or derive this response by removing private JSON keys.
 type PublicCoupon struct {
 	Code           string     `json:"code"`
+	SpecialistName string     `json:"specialist_name"`
 	DiscountType   string     `json:"discount_type"`
 	Value          string     `json:"value"`
 	Restrictions   string     `json:"restrictions"`
@@ -35,11 +37,11 @@ func (s Store) GetPublic(ctx context.Context, id string) (PublicCoupon, error) {
 	}
 	var c PublicCoupon
 	var value int64
-	err := s.Pool.QueryRow(ctx, `SELECT code,discount_type,value_minor,restrictions,total_limit,per_client_limit,first_visit_only,
- to_char(expires_on,'YYYY-MM-DD'),expires_at,
- CASE WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN expires_at<=clock_timestamp() THEN 'expired'
- WHEN total_limit IS NOT NULL AND used_count>=total_limit THEN 'exhausted' ELSE 'available' END
- FROM coupons WHERE id=$1`, id).Scan(&c.Code, &c.DiscountType, &value, &c.Restrictions, &c.TotalLimit, &c.PerClientLimit, &c.FirstVisitOnly, &c.ExpiresOn, &c.ExpiresAt, &c.Status)
+	err := s.Pool.QueryRow(ctx, `SELECT c.code,s.name,c.discount_type,c.value_minor,c.restrictions,c.total_limit,c.per_client_limit,c.first_visit_only,
+ to_char(c.expires_on,'YYYY-MM-DD'),c.expires_at,
+ CASE WHEN c.revoked_at IS NOT NULL THEN 'revoked' WHEN c.expires_at<=clock_timestamp() THEN 'expired'
+ WHEN c.total_limit IS NOT NULL AND c.used_count>=c.total_limit THEN 'exhausted' ELSE 'available' END
+ FROM coupons c JOIN specialists s ON s.id=c.specialist_id WHERE c.id=$1`, id).Scan(&c.Code, &c.SpecialistName, &c.DiscountType, &value, &c.Restrictions, &c.TotalLimit, &c.PerClientLimit, &c.FirstVisitOnly, &c.ExpiresOn, &c.ExpiresAt, &c.Status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PublicCoupon{}, ErrNotFound
 	}
@@ -52,7 +54,7 @@ type PublicHandler struct{ Store Store }
 func (h PublicHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
-	// A public link grants read access to terms only. No session or CSRF lookup,
+	// A public link grants read access to terms and specialist name. No session or CSRF lookup,
 	// operation creation, cookie writes, counters or request/body logging here.
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
