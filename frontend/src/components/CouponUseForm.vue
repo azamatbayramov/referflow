@@ -37,6 +37,16 @@ const emit = defineEmits<{
   result: [status: 'confirmed' | 'canceled' | null]
 }>()
 const prefix = computed(() => props.idPrefix ?? 'redemption')
+function receiptDate(value: string) {
+  return `${new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'Europe/Moscow',
+  }).format(new Date(value))} МСК`
+}
 const eligibility = ref(''),
   checking = ref(false)
 const eligibilityLabels: Record<string, string> = {
@@ -462,6 +472,57 @@ onBeforeUnmount(() => {
           Изменить
         </button>
       </div>
+      <section
+        v-if="completed && receipt"
+        class="operation-receipt"
+        aria-label="Запись о применении"
+      >
+        <div class="receipt-heading">
+          <span aria-hidden="true">{{ receipt.canceled_at ? '↶' : '✓' }}</span>
+          <h4>
+            {{
+              receipt.canceled_at
+                ? 'Применение отменено'
+                : 'Применение записано'
+            }}
+          </h4>
+        </div>
+        <dl>
+          <div>
+            <dt>Подтверждено</dt>
+            <dd>
+              <time :datetime="receipt.confirmed_at">{{
+                receiptDate(receipt.confirmed_at)
+              }}</time>
+            </dd>
+          </div>
+          <div>
+            <dt>Специалист</dt>
+            <dd>{{ receipt.author_name }}</dd>
+          </div>
+          <template v-if="receipt.canceled_at">
+            <div>
+              <dt>Отменено</dt>
+              <dd>
+                <time :datetime="receipt.canceled_at">{{
+                  receiptDate(receipt.canceled_at)
+                }}</time>
+              </dd>
+            </div>
+            <div>
+              <dt>Причина отмены</dt>
+              <dd class="receipt-reason">{{ receipt.cancel_reason }}</dd>
+            </div>
+          </template>
+        </dl>
+        <p>
+          {{
+            receipt.canceled_at
+              ? 'Лимиты освобождены. Отмена сохранена в истории.'
+              : 'Повторно нажимать подтверждение не нужно. Запись сохранена в истории купона и клиента.'
+          }}
+        </p>
+      </section>
       <fieldset class="coupon-fields" :disabled="locked">
         <p v-if="checking" role="status">Проверяем доступность для клиента…</p>
         <p

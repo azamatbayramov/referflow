@@ -87,9 +87,12 @@ test('immutable templates retain coupon sources and survive archiving', async ({
         exact: true,
       }),
     ).toHaveValue('Условия полностью\nВторая строка')
+    await expect(page.getByLabel('Найти клиента', { exact: true })).toHaveValue(
+      '',
+    )
     await expect(
-      page.getByLabel('Клиент, которому выдан купон', { exact: true }),
-    ).toHaveValue('Не указан')
+      page.getByLabel('Кто передаст купон', { exact: true }),
+    ).toHaveCount(0)
     await page.getByLabel('Скидка, %', { exact: true }).fill(value)
     await page
       .getByRole('button', { name: 'Выдать купон', exact: true })
