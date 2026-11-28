@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import RedemptionHistory from './RedemptionHistory.vue'
 import QuickClientForm from './QuickClientForm.vue'
 import {
   redemptionRequest,
@@ -35,6 +34,7 @@ const emit = defineEmits<{
   expired: []
   changed: []
   pending: [pending: boolean]
+  result: [status: 'confirmed' | 'canceled' | null]
 }>()
 const prefix = computed(() => props.idPrefix ?? 'redemption')
 const eligibility = ref(''),
@@ -81,8 +81,7 @@ async function checkEligibility() {
   }
 }
 const addingClient = ref(false),
-  quickPending = ref(false),
-  recipientPending = ref(false)
+  quickPending = ref(false)
 function chooseCreated(client: Client) {
   controller?.abort()
   loading.value = false
@@ -116,7 +115,6 @@ const locked = computed(
     !!frozen.value ||
     frozenCancel.value !== null ||
     quickPending.value ||
-    recipientPending.value ||
     !!props.blocked,
 )
 const searched = ref(false)
@@ -127,8 +125,7 @@ watch(
     busy.value ||
     !!frozen.value ||
     frozenCancel.value !== null ||
-    quickPending.value ||
-    recipientPending.value,
+    quickPending.value,
   (value) => emit('pending', value),
 )
 let key = crypto.randomUUID()
@@ -136,6 +133,7 @@ let alive = true
 let controller: AbortController | undefined
 function selectionChanged() {
   completed.value = false
+  emit('result', null)
   receipt.value = null
   canceling.value = false
   cancelReason.value = ''
@@ -220,7 +218,6 @@ async function apply() {
   if (
     busy.value ||
     loading.value ||
-    recipientPending.value ||
     props.blocked ||
     (!frozen.value && (completed.value || eligibility.value !== 'eligible'))
   )
@@ -255,6 +252,7 @@ async function apply() {
     notice.value = record.canceled_at
       ? 'Это использование уже отменено. Новая операция не создана.'
       : 'Использование подтверждено.'
+    emit('result', record.canceled_at ? 'canceled' : 'confirmed')
     emit('changed')
   } catch (e) {
     if (alive) {
@@ -272,8 +270,7 @@ async function apply() {
   }
 }
 async function cancelUse() {
-  if (busy.value || recipientPending.value || props.blocked || !receipt.value)
-    return
+  if (busy.value || props.blocked || !receipt.value) return
   busy.value = true
   error.value = ''
   frozenCancel.value ??= cancelReason.value.trim()
@@ -289,6 +286,7 @@ async function cancelUse() {
     canceling.value = false
     cancelReason.value = ''
     notice.value = 'Использование отменено. Лимиты освобождены.'
+    emit('result', 'canceled')
     emit('changed')
   } catch (e) {
     if (!alive) return
@@ -323,6 +321,7 @@ async function refreshReceipt() {
     if (record.canceled_at && !current.canceled_at) {
       canceling.value = false
       notice.value = 'Использование отменено. Лимиты освобождены.'
+      emit('result', 'canceled')
     }
   } catch (e) {
     if (alive && e instanceof RedemptionError && e.status === 401)
@@ -487,7 +486,7 @@ onBeforeUnmount(() => {
         >
           <h4>Подтверждения перед применением</h4>
           <p class="use-value">
-            {{ redemptionValue(coupon) }} · купон № {{ coupon.code }}
+            Купон № {{ coupon.code }} · {{ redemptionValue(coupon) }}
           </p>
           <p v-if="coupon.restrictions" class="use-restrictions">
             {{ coupon.restrictions }}
@@ -528,7 +527,6 @@ onBeforeUnmount(() => {
         :disabled="
           busy ||
           loading ||
-          recipientPending ||
           blocked ||
           (!frozen && (checking || eligibility !== 'eligible')) ||
           (!frozen && coupon.status !== 'available')
@@ -563,10 +561,7 @@ onBeforeUnmount(() => {
           Результат отмены пока неизвестен. Повторите запрос с той же причиной.
         </p>
         <div class="search-row">
-          <button
-            class="secondary"
-            :disabled="busy || recipientPending || blocked"
-          >
+          <button class="secondary" :disabled="busy || blocked">
             {{
               busy
                 ? 'Отменяем…'
@@ -603,22 +598,5 @@ onBeforeUnmount(() => {
         Новое применение купона
       </button>
     </div>
-    <details
-      v-if="clientId && !addingClient"
-      v-show="!canceling"
-      class="recipient-history"
-    >
-      <summary>История клиента</summary>
-      <RedemptionHistory
-        v-if="clientId"
-        :client-id="clientId"
-        :csrf-token="csrfToken"
-        :refresh-token="refreshToken"
-        title="История получателя скидки"
-        @pending="recipientPending = $event"
-        @expired="emit('expired')"
-        @changed="emit('changed')"
-      />
-    </details>
   </section>
 </template>

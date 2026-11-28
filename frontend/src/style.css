@@ -383,6 +383,9 @@ footer {
   gap: 28px;
   align-items: start;
 }
+.clients-section:not(.has-client-editor) .clients-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
 .clients-list,
 .client-editor {
   min-width: 0;
@@ -464,14 +467,6 @@ h3 {
   font-weight: 550;
   margin: 0;
   letter-spacing: -0.025em;
-}
-.editor-empty {
-  min-height: 250px;
-  background: #eaf0e2;
-}
-.editor-empty h3 {
-  font-size: 28px;
-  line-height: 1.3;
 }
 .field-help {
   margin: -10px 0 20px;
@@ -1226,8 +1221,7 @@ textarea {
   font-size: 14px;
 }
 .coupon-filters summary,
-.coupon-revoke summary,
-.recipient-history summary {
+.coupon-revoke summary {
   cursor: pointer;
   padding: 10px 0;
 }
@@ -1424,14 +1418,6 @@ textarea {
 }
 .add-client-link {
   margin: 0 0 24px;
-}
-.recipient-history {
-  margin-top: 24px;
-  border-top: 1px solid var(--line);
-  font-size: 14px;
-}
-.recipient-history .redemption-history {
-  margin-top: 12px;
 }
 .quick-client {
   padding: 20px;
@@ -1929,6 +1915,10 @@ textarea {
   gap: 10px;
   margin: 16px 0;
 }
+.redemption-next-actions > .primary {
+  justify-content: center;
+  text-align: center;
+}
 .recipient-picker .add-client-link {
   width: 100%;
   margin-top: 12px;
@@ -1943,6 +1933,10 @@ textarea {
 .client-profile dt {
   font-size: 13px;
   color: #697264;
+}
+.client-profile dt label {
+  display: block;
+  margin-bottom: 12px;
 }
 .client-profile dd {
   margin: 0;
@@ -1965,8 +1959,21 @@ textarea {
   background: #edf2e8;
   color: #31543c;
 }
-.client-field-editor > .secondary {
-  margin-top: 10px;
+.client-profile dd.is-editing {
+  flex-direction: column;
+  align-items: stretch;
+}
+.client-profile dd.is-editing input,
+.client-profile dd.is-editing .field-help {
+  margin: 0;
+}
+.client-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.client-inline-actions .primary {
+  justify-content: center;
 }
 .redemption-number-form {
   flex-direction: column;

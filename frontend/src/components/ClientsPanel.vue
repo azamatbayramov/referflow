@@ -477,10 +477,65 @@ onBeforeUnmount(() => {
         <p v-if="selected?.archived" class="muted">Карточка в архиве.</p>
         <dl v-if="selected" class="client-profile">
           <div v-for="field in ['name', 'phone'] as const" :key="field">
-            <dt>{{ field === 'name' ? 'Имя / ФИО' : 'Телефон' }}</dt>
-            <dd>
-              <span>{{ selected[field] || 'Телефон не указан' }}</span>
+            <dt>
+              <label v-if="editingField === field" :for="`client-${field}`">
+                {{ field === 'name' ? 'Имя / ФИО' : 'Телефон (необязательно)' }}
+              </label>
+              <template v-else>{{
+                field === 'name' ? 'Имя / ФИО' : 'Телефон'
+              }}</template>
+            </dt>
+            <dd :class="{ 'is-editing': editingField === field }">
+              <template v-if="editingField === field">
+                <input
+                  v-if="field === 'name'"
+                  id="client-name"
+                  v-model="name"
+                  form="client-edit-form"
+                  required
+                  maxlength="120"
+                  autocomplete="off"
+                  :disabled="busy || historyPending"
+                  @input="changed"
+                />
+                <template v-else>
+                  <input
+                    id="client-phone"
+                    v-model="phone"
+                    form="client-edit-form"
+                    type="tel"
+                    maxlength="40"
+                    autocomplete="off"
+                    aria-describedby="phone-help"
+                    :disabled="busy || historyPending"
+                    @input="changed"
+                  />
+                  <p id="phone-help" class="field-help">
+                    От 7 до 15 цифр. Общий номер у родственников допустим.
+                  </p>
+                </template>
+                <div class="client-inline-actions">
+                  <button
+                    class="primary"
+                    type="submit"
+                    form="client-edit-form"
+                    :disabled="busy || historyPending"
+                  >
+                    {{ busy ? 'Сохраняем…' : 'Сохранить изменение' }}
+                  </button>
+                  <button
+                    class="secondary"
+                    type="button"
+                    :disabled="busy || historyPending"
+                    @click="cancelEdit"
+                  >
+                    Отмена
+                  </button>
+                </div>
+              </template>
+              <span v-else>{{ selected[field] || 'Телефон не указан' }}</span>
               <button
+                v-if="editingField !== field"
                 class="field-edit-button"
                 type="button"
                 :aria-label="
@@ -509,11 +564,12 @@ onBeforeUnmount(() => {
         </dl>
         <form
           v-if="!selected || editingField"
+          id="client-edit-form"
           class="client-field-editor"
           :aria-busy="busy"
           @submit.prevent="save"
         >
-          <template v-if="!selected || editingField === 'name'">
+          <template v-if="!selected">
             <label for="client-name">Имя / ФИО</label
             ><input
               id="client-name"
@@ -525,7 +581,7 @@ onBeforeUnmount(() => {
               @input="changed"
             />
           </template>
-          <template v-if="!selected || editingField === 'phone'">
+          <template v-if="!selected">
             <label for="client-phone"
               >Телефон <span class="muted">(необязательно)</span></label
             ><input
@@ -571,6 +627,7 @@ onBeforeUnmount(() => {
             сохранены до закрытия формы.
           </p>
           <button
+            v-if="!selected"
             class="primary"
             type="submit"
             :disabled="busy || historyPending"
@@ -580,19 +637,8 @@ onBeforeUnmount(() => {
                 ? 'Сохраняем…'
                 : frozenCreate
                   ? 'Повторить сохранение'
-                  : selected
-                    ? 'Сохранить изменение'
-                    : 'Сохранить карточку'
+                  : 'Сохранить карточку'
             }}
-          </button>
-          <button
-            v-if="selected"
-            type="button"
-            class="secondary"
-            :disabled="busy || historyPending"
-            @click="cancelEdit"
-          >
-            Отмена
           </button>
         </form>
         <template v-if="selected"
@@ -626,14 +672,6 @@ onBeforeUnmount(() => {
           />
         </template>
       </section>
-      <div v-else class="client-editor editor-empty">
-        <p class="eyebrow">КЛИЕНТЫ ПОД РУКОЙ</p>
-        <h3>Найдите карточку<br />или добавьте новую.</h3>
-        <p class="muted">
-          Сначала проверьте поиск — так история человека останется в одной
-          карточке.
-        </p>
-      </div>
     </div>
   </section>
 </template>

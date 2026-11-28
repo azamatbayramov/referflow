@@ -59,8 +59,15 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
     fullPage: true,
   })
   await page.getByRole('button', { name: 'Изменить имя', exact: true }).click()
+  await expect(
+    page.locator('.client-profile > div').first().getByLabel('Имя / ФИО'),
+  ).toBeFocused()
   await expect(page.getByLabel('Телефон (необязательно)')).not.toBeVisible()
   await page.getByLabel('Имя / ФИО').fill('Анна Исправленная')
+  await page.screenshot({
+    path: info.outputPath('client-inline-name.png'),
+    fullPage: true,
+  })
   await page
     .getByRole('button', { name: 'Сохранить изменение', exact: true })
     .click()
@@ -71,6 +78,12 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   await page
     .getByRole('button', { name: 'Изменить телефон', exact: true })
     .click()
+  await expect(
+    page
+      .locator('.client-profile > div')
+      .nth(1)
+      .getByLabel('Телефон (необязательно)'),
+  ).toBeFocused()
   await expect(page.getByLabel('Имя / ФИО')).not.toBeVisible()
   await page.getByLabel('Телефон (необязательно)').fill('+7 900 000 00 02')
   await page

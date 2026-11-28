@@ -18,12 +18,14 @@ const emit = defineEmits<{
 const code = ref('')
 const coupon = ref<Coupon | null>(null)
 const notFound = ref(false)
-const stage = ref<'input' | 'details' | 'recipient'>('input')
+const stage = ref<'input' | 'details' | 'recipient' | 'result'>('input')
+const resultStatus = ref<'confirmed' | 'canceled' | null>(null)
 const title = ref<HTMLElement | null>(null)
 const headings = {
   input: 'Применить купон',
   details: 'Условия купона',
   recipient: 'Получатель и подтверждение',
+  result: 'Купон применён',
 }
 const busy = ref(false),
   pending = ref(false),
@@ -48,7 +50,11 @@ async function focusCurrent() {
   title.value.scrollIntoView({ block: 'start' })
 }
 function back() {
-  void goTo(stage.value === 'recipient' ? 'details' : 'input')
+  void goTo(
+    stage.value === 'recipient' || stage.value === 'result'
+      ? 'details'
+      : 'input',
+  )
 }
 async function request(path: string, body?: unknown) {
   const response = await fetch(`/api/coupons${path}`, {
@@ -76,6 +82,7 @@ async function find() {
   error.value = ''
   notFound.value = false
   coupon.value = null
+  resultStatus.value = null
   revision.value = 0
   try {
     const page = await request('/search', {
@@ -111,6 +118,17 @@ function changed() {
   void refresh()
   emit('changed')
 }
+function resultChanged(status: typeof resultStatus.value) {
+  const previous = resultStatus.value
+  resultStatus.value = status
+  if (status && (stage.value === 'result' || !previous)) {
+    stage.value = 'result'
+    void focusCurrent()
+  } else if (!status && stage.value === 'result') {
+    stage.value = 'recipient'
+    void focusCurrent()
+  }
+}
 defineExpose({ openCode, refresh, focusCurrent })
 async function refresh() {
   const id = coupon.value?.id
@@ -141,16 +159,32 @@ onBeforeUnmount(() => {
       @click="back"
     >
       {{
-        stage === 'recipient' ? '← Назад к условиям' : '← Изменить номер купона'
+        stage === 'recipient' || stage === 'result'
+          ? '← Назад к условиям'
+          : '← Изменить номер купона'
       }}
     </button>
     <div class="workspace-heading">
       <p class="eyebrow">
-        Шаг {{ stage === 'input' ? 1 : stage === 'details' ? 2 : 3 }} из 3
+        Шаг
+        {{
+          stage === 'input'
+            ? 1
+            : stage === 'details'
+              ? 2
+              : stage === 'recipient'
+                ? 3
+                : 4
+        }}
+        из 4
       </p>
       <h2 ref="title" tabindex="-1">
         {{
-          stage === 'details' && notFound ? 'Купон не найден' : headings[stage]
+          stage === 'details' && notFound
+            ? 'Купон не найден'
+            : stage === 'result' && resultStatus === 'canceled'
+              ? 'Использование отменено'
+              : headings[stage]
         }}
       </h2>
       <p v-if="stage === 'input'" class="muted">
@@ -251,22 +285,30 @@ onBeforeUnmount(() => {
           {{ coupon.restrictions }}
         </p>
       </div>
-      <p v-if="stage === 'recipient'" class="redemption-coupon-context">
-        {{ redemptionValue(coupon) }} · купон № {{ coupon.code }}
+      <p
+        v-if="stage === 'recipient' || stage === 'result'"
+        class="redemption-coupon-context"
+      >
+        Купон № {{ coupon.code }} · {{ redemptionValue(coupon) }}
       </p>
       <button
-        v-if="stage === 'details' && coupon.status === 'available'"
+        v-if="
+          stage === 'details' && (coupon.status === 'available' || resultStatus)
+        "
         class="primary"
         type="button"
         :disabled="busy || pending || blocked"
-        @click="goTo('recipient')"
+        @click="goTo(resultStatus ? 'result' : 'recipient')"
       >
-        Выбрать получателя
+        {{ resultStatus ? 'К результату применения' : 'Выбрать получателя' }}
       </button>
       <CouponUseForm
         v-show="
-          stage === 'recipient' &&
-          (coupon.status === 'available' || pending || revision > 0)
+          (stage === 'recipient' || stage === 'result') &&
+          (resultStatus ||
+            coupon.status === 'available' ||
+            pending ||
+            revision > 0)
         "
         :key="coupon.id"
         :coupon="coupon"
@@ -277,6 +319,7 @@ onBeforeUnmount(() => {
         @expired="emit('expired')"
         @pending="pendingChanged"
         @changed="changed"
+        @result="resultChanged"
       />
     </template>
   </section>

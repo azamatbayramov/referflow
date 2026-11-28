@@ -29,6 +29,11 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
     name: 'Применение купона',
     exact: true,
   })
+  const recipientHistoryRequests: string[] = []
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/redemptions/search'))
+      recipientHistoryRequests.push(request.url())
+  })
   const session = await (await context.request.get('/api/auth/session')).json()
   const headers = {
     Origin: new URL(baseURL!).origin,
@@ -149,6 +154,10 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
   await expect(single).toBeVisible()
   await expect(single).not.toBeChecked()
   await expect(first).not.toBeChecked()
+  expect(recipientHistoryRequests).toHaveLength(0)
+  await expect(workspace.locator('.redemption-coupon-context')).toHaveText(
+    `Купон № ${coupon.code} · 20 %`,
+  )
   await workspace
     .getByRole('button', { name: '← Назад к условиям', exact: true })
     .click()
@@ -188,6 +197,7 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
       exact: true,
     }),
   ).toBeVisible()
+  await expect(workspace.getByText('Шаг 3 из 4', { exact: true })).toBeVisible()
   await expect(number).toBeDisabled()
   await expect(
     workspace.getByRole('button', { name: '← Назад к условиям', exact: true }),
@@ -201,6 +211,10 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
     workspace.getByText('Использование подтверждено.', { exact: true }),
   ).toBeVisible()
   expect(keys).toHaveLength(2)
+  await expect(
+    workspace.getByRole('heading', { name: 'Купон применён', exact: true }),
+  ).toBeFocused()
+  await expect(workspace.getByText('Шаг 4 из 4', { exact: true })).toBeVisible()
   expect(keys[0]).toBe(keys[1])
   expect(bodies[0]).toEqual(bodies[1])
   await expect(workspace.getByRole('alert')).not.toBeVisible()
@@ -218,6 +232,18 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
     path: info.outputPath('redeem-completed.png'),
     fullPage: true,
   })
+  const newUse = workspace.getByRole('button', {
+    name: 'Новое применение купона',
+    exact: true,
+  })
+  const centers = await newUse.evaluate((button) => {
+    const range = document.createRange()
+    range.selectNodeContents(button)
+    const text = range.getBoundingClientRect()
+    const box = button.getBoundingClientRect()
+    return { text: text.x + text.width / 2, button: box.x + box.width / 2 }
+  })
+  expect(Math.abs(centers.text - centers.button)).toBeLessThan(2)
   const detail = await (
     await context.request.get(`/api/coupons/${coupon.id}`)
   ).json()
@@ -233,6 +259,13 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
   await workspace
     .getByRole('button', { name: 'Новое применение купона', exact: true })
     .click()
+  await expect(
+    workspace.getByRole('heading', {
+      name: 'Получатель и подтверждение',
+      exact: true,
+    }),
+  ).toBeFocused()
+  await expect(workspace.getByText('Шаг 3 из 4', { exact: true })).toBeVisible()
   await workspace
     .getByLabel('Найти получателя скидки', { exact: true })
     .fill('Получатель Тестовый')
@@ -294,6 +327,20 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
     workspace.getByText('Использование подтверждено.', { exact: true }),
   ).toBeVisible()
   await workspace
+    .getByRole('button', { name: '← Назад к условиям', exact: true })
+    .click()
+  await expect(
+    workspace.getByText('Купон израсходован: исчерпан общий лимит', {
+      exact: true,
+    }),
+  ).toBeVisible()
+  await workspace
+    .getByRole('button', { name: 'К результату применения', exact: true })
+    .click()
+  await expect(
+    workspace.getByRole('heading', { name: 'Купон применён', exact: true }),
+  ).toBeFocused()
+  await workspace
     .getByRole('button', { name: 'Отменить использование', exact: true })
     .click()
   const reason = workspace.getByLabel('Причина отмены использования', {
@@ -348,6 +395,12 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
     }),
   ).toBeVisible()
   expect(cancelRequests).toHaveLength(2)
+  await expect(
+    workspace.getByRole('heading', {
+      name: 'Использование отменено',
+      exact: true,
+    }),
+  ).toBeFocused()
   expect(cancelRequests[0]).toEqual(cancelRequests[1])
   await expect(
     workspace.getByRole('button', {
