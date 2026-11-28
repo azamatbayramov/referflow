@@ -43,6 +43,21 @@ function queueKeyboardCheck() {
   keyboardFrame = requestAnimationFrame(updateKeyboard)
 }
 const couponsPanel = ref<InstanceType<typeof CouponsPanel> | null>(null)
+const redemptionPanel = ref<InstanceType<typeof CouponRedemptionPanel> | null>(
+  null,
+)
+const redemptionPending = ref(false)
+const couponHistoryPending = ref(false)
+async function openRedemption(code?: string) {
+  if (code && !(await redemptionPanel.value?.openCode(code))) {
+    error.value =
+      'Сначала завершите отправку в разделе «Применить». Ее результат еще не подтвержден.'
+    return
+  }
+  error.value = ''
+  await selectSection('redeem')
+  if (code) await redemptionPanel.value?.focusCurrent()
+}
 async function showCoupons(usage: 'all' | 'used' | 'unused' = 'all') {
   await selectSection('coupons')
   await nextTick()
@@ -85,6 +100,8 @@ let refreshController: AbortController | undefined
 
 function showGuest(message = '') {
   clearTimeout(expiryTimer)
+  redemptionPending.value = false
+  couponHistoryPending.value = false
   clientsVisited.value = false
   keyboardOpen.value = false
   for (const key of Object.keys(scrollPositions))
@@ -96,6 +113,8 @@ function showGuest(message = '') {
 function acceptSession(value: Session) {
   clearTimeout(expiryTimer)
   if (session.value?.user.id !== value.user.id) {
+    redemptionPending.value = false
+    couponHistoryPending.value = false
     section.value = 'coupons'
     clientsVisited.value = false
   }
@@ -351,14 +370,21 @@ onBeforeUnmount(() => {
         ref="couponsPanel"
         :key="session.user.id"
         :csrf-token="session.csrf_token"
+        :redemption-pending="redemptionPending"
         @expired="showGuest('Сеанс завершен. Войдите снова.')"
         @templates="selectSection('templates')"
-        @redeem="selectSection('redeem')"
+        @redeem="openRedemption"
+        @pending="couponHistoryPending = $event"
+        @changed="redemptionPanel?.refresh()"
       />
       <CouponRedemptionPanel
         v-show="section === 'redeem'"
+        ref="redemptionPanel"
         :key="session.user.id"
         :csrf-token="session.csrf_token"
+        :blocked="couponHistoryPending"
+        @pending="redemptionPending = $event"
+        @changed="couponsPanel?.refreshUsage()"
         @expired="showGuest('Сеанс завершен. Войдите снова.')"
       />
       <CouponTemplatesPanel

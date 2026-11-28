@@ -9,8 +9,12 @@ type Coupon = CouponTerms & {
   status: string
   used_count: number
 }
-const props = defineProps<{ csrfToken: string }>()
-const emit = defineEmits<{ expired: [] }>()
+const props = defineProps<{ csrfToken: string; blocked?: boolean }>()
+const emit = defineEmits<{
+  expired: []
+  changed: []
+  pending: [value: boolean]
+}>()
 const code = ref('')
 const coupon = ref<Coupon | null>(null)
 const stage = ref<'input' | 'details' | 'recipient'>('input')
@@ -32,8 +36,11 @@ const statusLabels: Record<string, string> = {
   revoked: 'Купон отозван',
 }
 async function goTo(next: typeof stage.value) {
-  if (busy.value || pending.value) return
+  if (busy.value || pending.value || props.blocked) return
   stage.value = next
+  await focusCurrent()
+}
+async function focusCurrent() {
   await nextTick()
   if (!alive || !title.value?.getClientRects().length) return
   title.value.focus({ preventScroll: true })
@@ -63,7 +70,7 @@ async function request(path: string, body?: unknown) {
   return response.json()
 }
 async function find() {
-  if (busy.value || pending.value) return
+  if (busy.value || pending.value || props.blocked) return
   busy.value = true
   error.value = ''
   coupon.value = null
@@ -87,6 +94,23 @@ async function find() {
     if (alive) busy.value = false
   }
 }
+async function openCode(value: string) {
+  if (coupon.value?.code === value) return true
+  if (busy.value || pending.value || props.blocked) return false
+  code.value = value
+  stage.value = 'input'
+  await find()
+  return true
+}
+function pendingChanged(value: boolean) {
+  pending.value = value
+  emit('pending', value)
+}
+function changed() {
+  void refresh()
+  emit('changed')
+}
+defineExpose({ openCode, refresh, focusCurrent })
 async function refresh() {
   const id = coupon.value?.id
   if (!id) return
@@ -112,7 +136,7 @@ onBeforeUnmount(() => {
       v-if="stage !== 'input'"
       class="text-button back-button"
       type="button"
-      :disabled="busy || pending"
+      :disabled="busy || pending || blocked"
       @click="back"
     >
       {{
@@ -159,15 +183,15 @@ onBeforeUnmount(() => {
         maxlength="6"
         required
         placeholder="Номер купона · 6 цифр"
-        :disabled="busy || pending"
+        :disabled="busy || pending || blocked"
       />
-      <button class="primary" :disabled="busy || pending">
+      <button class="primary" :disabled="busy || pending || blocked">
         {{ busy ? 'Проверяем…' : 'Проверить купон' }}
       </button>
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <template v-if="coupon">
-      <div v-show="stage !== 'input'" class="coupon-summary">
+      <div v-show="stage === 'details'" class="coupon-summary">
         <h3>Купон № {{ coupon.code }} · {{ redemptionValue(coupon) }}</h3>
         <p class="status-chip" :class="`status-${coupon.status}`" role="status">
           {{ statusLabels[coupon.status] }}
@@ -203,11 +227,14 @@ onBeforeUnmount(() => {
           {{ coupon.restrictions }}
         </p>
       </div>
+      <p v-if="stage === 'recipient'" class="redemption-coupon-context">
+        {{ redemptionValue(coupon) }} · купон № {{ coupon.code }}
+      </p>
       <button
         v-if="stage === 'details' && coupon.status === 'available'"
         class="primary"
         type="button"
-        :disabled="busy || pending"
+        :disabled="busy || pending || blocked"
         @click="goTo('recipient')"
       >
         Выбрать получателя
@@ -221,11 +248,11 @@ onBeforeUnmount(() => {
         :coupon="coupon"
         :csrf-token="csrfToken"
         :refresh-token="revision"
-        stepped
+        :blocked="blocked"
         id-prefix="redeem"
         @expired="emit('expired')"
-        @pending="pending = $event"
-        @changed="refresh"
+        @pending="pendingChanged"
+        @changed="changed"
       />
     </template>
   </section>

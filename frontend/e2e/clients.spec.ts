@@ -28,7 +28,7 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   page,
   context,
   baseURL,
-}) => {
+}, info) => {
   await login(page)
   await page.getByRole('button', { name: 'Добавить клиента' }).click()
   await page.getByLabel('Имя / ФИО').fill('Анна Тестовая')
@@ -52,12 +52,37 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   ).json()
   expect(before.items).toHaveLength(1)
   const id = before.items[0].id
+  await expect(page.getByLabel('Имя / ФИО')).not.toBeVisible()
+  await expect(page.getByLabel('Телефон (необязательно)')).not.toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('client-readonly.png'),
+    fullPage: true,
+  })
+  await page.getByRole('button', { name: 'Изменить имя', exact: true }).click()
+  await expect(page.getByLabel('Телефон (необязательно)')).not.toBeVisible()
   await page.getByLabel('Имя / ФИО').fill('Анна Исправленная')
+  await page
+    .getByRole('button', { name: 'Сохранить изменение', exact: true })
+    .click()
+  await expect(page.getByLabel('Имя / ФИО')).not.toBeVisible()
+  const renamed = await (await context.request.get(`/api/clients/${id}`)).json()
+  expect(renamed.client.name).toBe('Анна Исправленная')
+  expect(renamed.client.phone).toBe(before.items[0].phone)
+  await page
+    .getByRole('button', { name: 'Изменить телефон', exact: true })
+    .click()
+  await expect(page.getByLabel('Имя / ФИО')).not.toBeVisible()
   await page.getByLabel('Телефон (необязательно)').fill('+7 900 000 00 02')
   await page
-    .getByRole('button', { name: 'Сохранить карточку', exact: true })
+    .getByRole('button', { name: 'Сохранить изменение', exact: true })
     .click()
-  await expect(page.getByLabel('Имя / ФИО')).toHaveValue('Анна Исправленная')
+  await expect(page.getByLabel('Имя / ФИО')).not.toBeVisible()
+  await page.getByRole('button', { name: 'Изменить имя', exact: true }).click()
+  await page.getByLabel('Имя / ФИО').fill('Не сохранять')
+  await page.getByRole('button', { name: 'Отмена', exact: true }).click()
+  await expect(
+    page.getByRole('region', { name: 'Карточка клиента', exact: true }),
+  ).toContainText(renamed.client.name)
   await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
   await page.getByLabel('Поиск по имени или телефону').fill('9000000002')
   await page.getByRole('button', { name: 'Найти', exact: true }).click()
@@ -65,6 +90,7 @@ test('find, create, correct contacts, duplicate warning, archive and restore', a
   const after = await (await context.request.get(`/api/clients/${id}`)).json()
   expect(after.client.name).toBe('Анна Исправленная')
   expect(after.events.map((e: { action: string }) => e.action)).toEqual([
+    'updated',
     'updated',
     'created',
   ])

@@ -122,9 +122,19 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
     .getByLabel('Найти получателя скидки', { exact: true })
     .fill('Получатель')
   await workspace.getByRole('button', { name: 'Найти', exact: true }).click()
+  await expect(
+    workspace.getByRole('button', {
+      name: 'Выбрать: Получатель Тестовый',
+      exact: true,
+    }),
+  ).toBeVisible()
+  await page.screenshot({
+    path: info.outputPath('redeem-search-results.png'),
+    fullPage: true,
+  })
   await workspace
-    .getByLabel('Получатель скидки', { exact: true })
-    .selectOption(client.id)
+    .getByRole('button', { name: 'Выбрать: Получатель Тестовый', exact: true })
+    .click()
   await expect(single).toBeVisible()
   await expect(single).not.toBeChecked()
   await expect(first).not.toBeChecked()
@@ -136,8 +146,8 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
     .getByRole('button', { name: 'Выбрать получателя', exact: true })
     .click()
   await expect(
-    workspace.getByLabel('Получатель скидки', { exact: true }),
-  ).toHaveValue(client.id)
+    workspace.getByLabel('Выбранный получатель', { exact: true }),
+  ).toContainText(client.name)
   await expect(single).not.toBeChecked()
   await expect(first).not.toBeChecked()
   await page.screenshot({
@@ -182,9 +192,7 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
   expect(keys).toHaveLength(2)
   expect(keys[0]).toBe(keys[1])
   expect(bodies[0]).toEqual(bodies[1])
-  await expect(workspace.getByRole('alert')).toContainText(
-    'максимально допустимое',
-  )
+  await expect(workspace.getByRole('alert')).not.toBeVisible()
   await expect(single).not.toBeVisible()
   const detail = await (
     await context.request.get(`/api/coupons/${coupon.id}`)
@@ -198,6 +206,61 @@ test('dedicated redemption checks the recipient and preserves a lost confirmatio
   ).json()
   expect(history.items).toHaveLength(1)
   expect(history.items[0].client_id).toBe(client.id)
+  await workspace
+    .getByRole('button', { name: 'Выбрать другого клиента', exact: true })
+    .click()
+  await workspace
+    .getByLabel('Найти получателя скидки', { exact: true })
+    .fill('Получатель Тестовый')
+  await workspace
+    .getByRole('button', { name: 'Выбрать: Получатель Тестовый', exact: true })
+    .click()
+  await expect(workspace.getByRole('alert')).toContainText(
+    'лимит этого купона уже использован',
+  )
+  await workspace.getByRole('button', { name: 'Изменить', exact: true }).click()
+  await workspace
+    .getByRole('button', { name: '+ Добавить клиента здесь', exact: true })
+    .click()
+  const quick = workspace.getByRole('region', {
+    name: 'Новый получатель скидки',
+    exact: true,
+  })
+  await quick
+    .getByLabel('Имя / ФИО', { exact: true })
+    .fill('Новый получатель без применений')
+  await quick
+    .getByRole('button', { name: 'Сохранить и выбрать', exact: true })
+    .click()
+  await expect(
+    workspace.getByLabel('Выбранный получатель', { exact: true }),
+  ).toContainText('Новый получатель без применений')
+  await expect(single).toBeVisible()
+  await expect(single).not.toBeChecked()
+  await expect(first).not.toBeChecked()
+  await expect(workspace.getByRole('alert')).not.toBeVisible()
+  const created = await (
+    await context.request.post('/api/clients/search', {
+      headers,
+      data: { query: 'Новый получатель без применений' },
+    })
+  ).json()
+  expect(created.items).toHaveLength(1)
+  const newHistory = await (
+    await context.request.post('/api/redemptions/search', {
+      headers,
+      data: { client_id: created.items[0].id },
+    })
+  ).json()
+  expect(newHistory.items).toHaveLength(0)
+  const afterCreation = await (
+    await context.request.get(`/api/coupons/${coupon.id}`)
+  ).json()
+  expect(afterCreation.coupon.used_count).toBe(1)
+  await page.screenshot({
+    path: info.outputPath('redeem-new-recipient.png'),
+    fullPage: true,
+  })
   const revoked = await context.request.post(
     `/api/coupons/${coupon.id}/revoke`,
     { headers, data: { reason: 'Тестовый отзыв' } },

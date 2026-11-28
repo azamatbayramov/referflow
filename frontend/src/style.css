@@ -1822,6 +1822,116 @@ textarea {
   max-width: 760px;
   margin: 0 auto;
 }
+.redemption-coupon-context {
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: #edf2e8;
+  font-weight: 600;
+}
+.recipient-results {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+  display: grid;
+  gap: 8px;
+}
+.recipient-results button,
+.selected-recipient {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #d7dfd1;
+  border-radius: 12px;
+  background: #fff;
+  text-align: left;
+}
+.recipient-results button:hover,
+.recipient-results button:focus-visible {
+  border-color: #42664a;
+  background: #f3f6ef;
+}
+.recipient-results button > span:nth-child(2),
+.selected-recipient > div {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.recipient-avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: #edf2e8;
+  color: #31543c;
+  font-weight: 600;
+}
+.selected-recipient {
+  margin: 16px 0;
+  flex-wrap: wrap;
+  border-color: #97ad91;
+}
+.selected-recipient .field-help {
+  margin: 0;
+}
+.recipient-confirmations {
+  padding: 16px;
+  margin-bottom: 16px;
+  background: #f3f6ef;
+  border-radius: 12px;
+}
+.recipient-confirmations h4 {
+  margin: 0 0 12px;
+}
+.redemption-next-actions {
+  display: grid;
+  gap: 10px;
+  margin: 16px 0;
+}
+.recipient-picker .add-client-link {
+  width: 100%;
+  margin-top: 12px;
+}
+.client-profile {
+  margin: 20px 0;
+}
+.client-profile > div {
+  padding: 12px 0;
+  border-bottom: 1px solid #e1e6dc;
+}
+.client-profile dt {
+  font-size: 13px;
+  color: #697264;
+}
+.client-profile dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.client-profile dd > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.field-edit-button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 48px;
+  height: 48px;
+  border: 0;
+  border-radius: 10px;
+  background: #edf2e8;
+  color: #31543c;
+}
+.client-field-editor > .secondary {
+  margin-top: 10px;
+}
 .redemption-number-form {
   flex-direction: column;
   max-width: none;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CouponTermsFields from './CouponTermsFields.vue'
 import {
   copyTerms,
@@ -7,7 +7,6 @@ import {
   type IssuanceTerms,
   type CouponTemplate,
 } from '../coupon-terms'
-import CouponUseForm from './CouponUseForm.vue'
 import CouponShare from './CouponShare.vue'
 import RedemptionHistory from './RedemptionHistory.vue'
 
@@ -39,9 +38,16 @@ class ApiError extends Error {
 const props = defineProps<{
   csrfToken: string
   initialUsage?: 'all' | 'used' | 'unused'
+  redemptionPending?: boolean
 }>()
 const usage = ref(props.initialUsage ?? 'all')
-const emit = defineEmits<{ expired: []; templates: []; redeem: [] }>()
+const emit = defineEmits<{
+  expired: []
+  templates: []
+  redeem: [code?: string]
+  changed: []
+  pending: [value: boolean]
+}>()
 const templateId = ref('')
 const suggestions = ref<CouponTemplate[]>([])
 const suggestionError = ref('')
@@ -56,8 +62,9 @@ const query = ref(''),
   busy = ref(false)
 const usageRevision = ref(0)
 const tab = ref<'use' | 'share' | 'history'>('use')
-const usePending = ref(false),
-  historyPending = ref(false)
+const usePending = computed(() => !!props.redemptionPending)
+const historyPending = ref(false)
+watch(historyPending, (value) => emit('pending', value))
 const listTitle = ref<HTMLElement | null>(null)
 let listScroll = 0
 const filterCount = computed(
@@ -336,6 +343,7 @@ async function revoke() {
     await open(c)
     tab.value = previousTab
     notice.value = 'Купон окончательно отозван.'
+    emit('changed')
   } catch (e) {
     if (alive)
       error.value =
@@ -362,6 +370,10 @@ async function refreshUsage() {
           : 'Обновите купон, чтобы проверить счетчик.'
   }
 }
+function historyChanged() {
+  void refreshUsage()
+  emit('changed')
+}
 async function close() {
   if (busy.value || frozen.value || usePending.value || historyPending.value)
     return
@@ -387,7 +399,7 @@ async function showList(nextUsage: 'all' | 'used' | 'unused', source = '') {
   await load()
   return true
 }
-defineExpose({ showList, create, focusEditor })
+defineExpose({ showList, create, focusEditor, refreshUsage })
 function amount(c: Coupon) {
   return `${c.value.replace(/\.00$/, '').replace('.', ',')} ${c.discount_type === 'percent' ? '%' : '₽'}`
 }
@@ -667,16 +679,21 @@ onBeforeUnmount(() => {
               <dd>{{ selected.used_count }}</dd>
             </div>
           </dl>
-          <CouponUseForm
-            :key="selected.id"
-            :coupon="selected"
-            :csrf-token="csrfToken"
-            :refresh-token="usageRevision"
-            :blocked="historyPending"
-            @expired="emit('expired')"
-            @changed="refreshUsage"
-            @pending="usePending = $event"
-          />
+          <p v-if="selected.restrictions" class="template-restrictions">
+            {{ selected.restrictions }}
+          </p>
+          <p class="field-help">
+            Проверьте условия, выберите получателя и подтвердите скидку в
+            разделе «Применить».
+          </p>
+          <button
+            type="button"
+            class="primary"
+            :disabled="historyPending"
+            @click="emit('redeem', selected.code)"
+          >
+            Применить этот купон
+          </button>
         </div>
         <CouponShare
           v-if="tab === 'share'"
@@ -691,7 +708,7 @@ onBeforeUnmount(() => {
             title="История этого купона"
             @pending="historyPending = $event"
             @expired="emit('expired')"
-            @changed="refreshUsage"
+            @changed="historyChanged"
           />
           <details class="client-history">
             <summary>Выдача и отзыв</summary>
