@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import RedemptionHistory from './RedemptionHistory.vue'
+import EmptyState from './EmptyState.vue'
 
 type Client = {
   id: string
@@ -375,12 +376,13 @@ onBeforeUnmount(() => {
     :class="{ 'has-client-editor': form }"
     aria-labelledby="clients-title"
   >
-    <div class="clients-title-row">
+    <div class="clients-title-row workspace-heading">
       <div>
         <p class="eyebrow"><span class="dot"></span> Ваши клиенты</p>
         <h2 id="clients-title" ref="listTitle" tabindex="-1">
           Карточки клиентов
         </h2>
+        <p class="muted">Контакты и история применений в одном месте.</p>
       </div>
       <button
         class="primary"
@@ -419,13 +421,16 @@ onBeforeUnmount(() => {
           >
         </form>
         <p v-if="loading" class="muted" role="status">Загружаем клиентов…</p>
-        <p v-else-if="!items.length" class="empty-clients">
-          {{
+        <EmptyState
+          v-else-if="!items.length"
+          kind="client"
+          :title="query ? 'Клиенты не найдены' : 'Ваши клиенты — здесь'"
+          :description="
             query
               ? 'Ничего не найдено. Проверьте имя или телефон.'
               : 'Здесь появятся карточки ваших клиентов.'
-          }}
-        </p>
+          "
+        />
         <ul class="client-rows">
           <li v-for="client in items" :key="client.id">
             <button

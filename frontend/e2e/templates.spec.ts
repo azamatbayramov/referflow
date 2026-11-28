@@ -421,6 +421,9 @@ test('stale archive actions require refresh and issuance rechecks archived templ
   await page
     .getByRole('button', { name: '← Назад к шаблонам', exact: true })
     .click()
+  await expect(
+    page.getByRole('button', { name: 'Выдать по шаблону', exact: true }),
+  ).toBeVisible()
   expect(
     (
       await context.request.put(`/api/coupons/templates/${t.id}`, {

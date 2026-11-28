@@ -233,6 +233,7 @@ onBeforeUnmount(() => {
       'keyboard-open': keyboardOpen,
     }"
   >
+    <a class="skip-link" href="#main-content">Перейти к содержимому</a>
     <header class="header app-header">
       <a class="brand" href="/" aria-label="Referflow — главная" @click="home"
         ><img src="/favicon.svg" alt="" width="32" height="32" /><span
@@ -312,18 +313,49 @@ onBeforeUnmount(() => {
       </details>
       <span v-else class="header-note">Кабинет специалиста</span>
     </header>
-    <main v-if="state === 'loading'" class="center-state" aria-busy="true">
+    <main
+      v-if="state === 'loading'"
+      id="main-content"
+      class="center-state"
+      aria-busy="true"
+      tabindex="-1"
+    >
       <p role="status">Открываем ваш кабинет…</p>
     </main>
-    <main v-else-if="state === 'unavailable'" class="center-state">
+    <main
+      v-else-if="state === 'unavailable'"
+      id="main-content"
+      class="center-state"
+      tabindex="-1"
+    >
       <h1>Не удалось открыть кабинет</h1>
       <p class="muted" role="alert">{{ error }}</p>
       <button class="primary" type="button" @click="refresh">
         Попробовать снова
       </button>
     </main>
-    <main v-else-if="state === 'guest'" class="simple-login">
+    <main
+      v-else-if="state === 'guest'"
+      id="main-content"
+      class="simple-login"
+      tabindex="-1"
+    >
       <section class="login-card" aria-labelledby="login-title">
+        <div class="login-symbol" aria-hidden="true">
+          <svg
+            viewBox="0 0 24 24"
+            width="28"
+            height="28"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="5" y="10" width="14" height="11" rx="2" />
+            <path d="M8 10V6a4 4 0 0 1 8 0v4m-4 5v2" />
+          </svg>
+        </div>
         <h1 id="login-title">Вход в кабинет</h1>
         <p class="muted">Войдите, чтобы выдавать и использовать купоны.</p>
         <form :aria-busy="busy" @submit.prevent="login">
@@ -362,7 +394,12 @@ onBeforeUnmount(() => {
         <p class="login-help">Нет доступа? Обратитесь к администратору.</p>
       </section>
     </main>
-    <main v-else-if="session" class="cabinet workspace">
+    <main
+      v-else-if="session"
+      id="main-content"
+      class="cabinet workspace"
+      tabindex="-1"
+    >
       <h1 class="sr-only">Кабинет специалиста</h1>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <CouponsPanel

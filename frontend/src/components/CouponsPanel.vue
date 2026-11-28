@@ -9,6 +9,7 @@ import {
 } from '../coupon-terms'
 import CouponShare from './CouponShare.vue'
 import RedemptionHistory from './RedemptionHistory.vue'
+import EmptyState from './EmptyState.vue'
 
 type Input = ReturnType<typeof emptyTerms> & {
   referrer_client_id: string | null
@@ -482,22 +483,19 @@ onBeforeUnmount(() => {
       </details>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="loading" role="status" class="muted">Загружаем купоны…</p>
-      <div v-else-if="!items.length" class="workspace-empty">
-        <h3>
-          {{
-            query || filterCount
-              ? 'Купоны не найдены'
-              : 'Первый купон — начало рекомендации'
-          }}
-        </h3>
-        <p>
-          {{
-            query || filterCount
-              ? 'Проверьте номер или измените фильтры.'
-              : 'Задайте скидку и передайте клиенту ссылку или бумажный купон.'
-          }}
-        </p>
-      </div>
+      <EmptyState
+        v-else-if="!items.length"
+        :title="
+          query || filterCount
+            ? 'Купоны не найдены'
+            : 'Первый купон — начало рекомендации'
+        "
+        :description="
+          query || filterCount
+            ? 'Проверьте номер или измените фильтры.'
+            : 'Задайте скидку и передайте клиенту ссылку или бумажный купон.'
+        "
+      />
       <ul class="client-rows coupon-list">
         <li v-for="c in items" :key="c.id">
           <button type="button" :disabled="busy" @click="open(c)">
